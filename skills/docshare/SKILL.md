@@ -1,6 +1,6 @@
 ---
 name: docshare
-description: Upload local files, piped output, or images to a docshare instance (default https://docs.safzan.dev) and get a 24h share URL and a docshare://<id> address, then open an address, list, delete, or make room among your own uploads. Use when the user wants to share a local file with another LLM/agent, hand a build artifact / log / screenshot / document to a remote tool, or says "upload this", "give me a link to this file", "docshare it", "share this with the other agent". Also use when a docshare upload fails on a daily or storage limit, or the user wants to see or delete what they uploaded. Files up to 400 MB (5 GB with the owner admin key). One URL shows a person a page made for the file (video player, PDF, log viewer, table, zip contents) and serves raw bytes to curl/agents.
+description: Upload files, piped output or images to docshare (default https://docs.safzan.dev) for a 24 h share URL and a docshare://<id> address; open an address, list, delete or make room among your uploads. Use when sharing a file with another LLM/agent or remote tool, the user says "upload this", "give me a link to this file", "docshare it", "share this with the other agent", or an upload fails on a daily or storage limit. Files up to 400 MB (5 GB with the admin key); URLs render in a browser and serve raw bytes to curl.
 ---
 
 # docshare
