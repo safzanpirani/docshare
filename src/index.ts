@@ -40,7 +40,7 @@ import {
 import { mediaPage, MEDIA_CSP } from './media'
 import { runOcr } from './ocr'
 import { OWNER_TOKEN_HEADER, ownerTagFrom, ownsItem } from './owner'
-import { presignPutUrl } from './presign'
+import { copyR2Object, presignPutUrl } from './presign'
 import {
   checkAndChargeDaily,
   chargeDailyTag,
@@ -646,51 +646,65 @@ app.post('/api/doc/finalize', async (c) => {
   }
   if (nonNegative(meta.expiresAt) <= Date.now()) return c.json({ error: 'expired' }, 410)
 
-  // get() binds the size and body to one R2 object version, avoiding a race
-  // between head() validation and a concurrent overwrite of the upload URL.
-  const obj = await c.env.BUCKET.get(`pending/${id}`)
-  if (!obj) return c.json({ error: 'not_found' }, 404)
+  // For files under SIMPLE_UPLOAD_MAX, stream through the R2 binding (binds
+  // size and body to one version). For larger files, head + server-side S3
+  // CopyObject avoids Worker CPU/wall-time limits on multi-GB copies.
+  const head = await c.env.BUCKET.head(`pending/${id}`)
+  if (!head) return c.json({ error: 'not_found' }, 404)
   const maxDoc = nonNegative(meta.maxBytes) || cfg.maxDocBytes
-  if (obj.size === 0 || obj.size > maxDoc) {
+  if (head.size === 0 || head.size > maxDoc) {
     await c.env.BUCKET.delete(`pending/${id}`)
-    return c.json({ error: obj.size === 0 ? 'empty' : 'too_large', max: maxDoc }, 413)
+    return c.json({ error: head.size === 0 ? 'empty' : 'too_large', max: maxDoc }, 413)
   }
-  if (!(await withinStorageCap(c.env.QUOTA, obj.size, cfg.maxTotalBytes))) {
+  const useServerCopy = head.size > SIMPLE_UPLOAD_MAX
+  const obj = useServerCopy ? null : await c.env.BUCKET.get(`pending/${id}`)
+  if (!useServerCopy && !obj) return c.json({ error: 'not_found' }, 404)
+  const actualSize = obj ? obj.size : head.size
+  if (actualSize === 0 || actualSize > maxDoc) {
+    await c.env.BUCKET.delete(`pending/${id}`)
+    return c.json({ error: actualSize === 0 ? 'empty' : 'too_large', max: maxDoc }, 413)
+  }
+  if (!(await withinStorageCap(c.env.QUOTA, actualSize, cfg.maxTotalBytes))) {
     await c.env.BUCKET.delete(`pending/${id}`)
     return c.json(await storageFullBody(c.env.QUOTA, cfg.maxTotalBytes), 507)
   }
   const uploadedAt = Date.now()
   const charged = meta.dailyCharged !== false
   if (charged) {
-    const quota = await chargeDailyTag(c.env.QUOTA, meta.uploaderTag, obj.size, cfg.dailyCount, cfg.dailyBytes)
+    const quota = await chargeDailyTag(c.env.QUOTA, meta.uploaderTag, actualSize, cfg.dailyCount, cfg.dailyBytes)
     if (!quota.ok) {
       await c.env.BUCKET.delete(`pending/${id}`)
       return c.json(quotaErrorBody(quota), 429)
     }
   }
+  const contentType = meta.contentType || DEFAULT_DOC_CONTENT_TYPE
   let storageAdjusted = false
   try {
-    await c.env.BUCKET.put(`doc/${id}`, obj.body, {
-      httpMetadata: { contentType: meta.contentType || DEFAULT_DOC_CONTENT_TYPE },
-    })
-    await addStorageUsed(c.env.QUOTA, obj.size)
+    if (useServerCopy) {
+      await copyR2Object(c.env, `pending/${id}`, `doc/${id}`, contentType, head.httpEtag)
+    } else {
+      await c.env.BUCKET.put(`doc/${id}`, obj!.body, {
+        httpMetadata: { contentType },
+      })
+    }
+    await addStorageUsed(c.env.QUOTA, actualSize)
     storageAdjusted = true
     await c.env.BUCKET.put(`meta/${id}.json`, JSON.stringify({
       ...meta,
-      size: obj.size,
-      chargedSize: charged ? obj.size : 0,
+      size: actualSize,
+      chargedSize: charged ? actualSize : 0,
       uploadedAt,
       expiresAt: uploadedAt + cfg.ttlMs,
       finalized: true,
     }), { httpMetadata: { contentType: 'application/json' } })
   } catch (e) {
-    if (charged) await refundDaily(c.env.QUOTA, ip, obj.size, uploadedAt, meta.uploaderTag, true)
-    if (storageAdjusted) await addStorageUsed(c.env.QUOTA, -obj.size)
+    if (charged) await refundDaily(c.env.QUOTA, ip, actualSize, uploadedAt, meta.uploaderTag, true)
+    if (storageAdjusted) await addStorageUsed(c.env.QUOTA, -actualSize)
     await c.env.BUCKET.delete(`doc/${id}`)
     throw e
   }
   await c.env.BUCKET.delete(`pending/${id}`)
-  return c.json({ id, size: obj.size, uploadedAt, expiresAt: uploadedAt + cfg.ttlMs, finalized: true })
+  return c.json({ id, size: actualSize, uploadedAt, expiresAt: uploadedAt + cfg.ttlMs, finalized: true })
 })
 
 // Download / inline-serve. The :filename segment is cosmetic (so curl/agents

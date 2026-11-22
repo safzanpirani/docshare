@@ -247,7 +247,7 @@ The values actually deployed live in `wrangler.toml`.
 | `TTL_HOURS` | `24` | "expires at" shown to clients. **Actual delete is the R2 lifecycle rule** — keep in sync. |
 | `MAX_UPLOAD_BYTES` | 15 MB | image cap, per encoded image; PNG is downscaled to fit |
 | `MAX_DOC_BYTES` | 100 MB | doc cap (deployed: 400 MB) |
-| `MAX_ADMIN_DOC_BYTES` | 1.46 GB | doc cap for requests carrying the admin key |
+| `MAX_ADMIN_DOC_BYTES` | 5 GB | doc cap for requests carrying the admin key (R2 single-PUT ceiling) |
 | `DOC_DAILY_COUNT` | `10` | docs per IP per day |
 | `DOC_DAILY_BYTES` | 1.5 GB | doc bytes per IP per day |
 | `MAX_TOTAL_BYTES` | 9 GB | global published-file byte cap; excludes staging and sidecars |

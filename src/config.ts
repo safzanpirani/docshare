@@ -21,7 +21,7 @@ export const DEFAULTS = {
   ttlHours: 24,
   maxUploadBytes: 15 * 1024 * 1024, // 15 MB, images (webp)
   maxDocBytes: 100 * 1024 * 1024, // 100 MB, docs
-  maxAdminDocBytes: 1_572_864_000, // 1.46 GiB per doc once unlocked with the admin key
+  maxAdminDocBytes: 5_000_000_000, // 5 GB per doc once unlocked with the admin key (R2 single-PUT ceiling)
   dailyCount: 10,
   dailyBytes: 1_572_864_000, // 1.5 GB per IP per day
   maxTotalBytes: 9_000_000_000, // 9 GB global cap (R2 free tier is 10 GB)

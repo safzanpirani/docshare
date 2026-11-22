@@ -256,7 +256,7 @@ upload_one() { # upload_one <path> <name>
     say "Uploading $name, attempt $attempt/3"
     # The signed URL is a temporary credential: feed it through stdin, not argv.
     if printf 'url = "%s"\n' "$puturl" | curl --config - --fail --show-error "${progress[@]}" \
-      --connect-timeout 20 --max-time 900 --speed-limit 1024 --speed-time 60 -X PUT \
+      --connect-timeout 20 --max-time 1800 --speed-limit 1024 --speed-time 60 -X PUT \
       -H "content-type: $mime" --data-binary "@$path" --output /dev/null; then
       break
     fi

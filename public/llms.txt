@@ -129,7 +129,7 @@ matter:
 
 ## Limits
 
-- 400 MB max per doc (1.46 GB with the admin key); 15 MB max per image
+- 400 MB max per doc (5 GB with the admin key); 15 MB max per image
 - 10 docs / 1.5 GB per IP per day (sustained); 2 doc uploads per 60 s (burst)
 - 6 image uploads per 60 s, 3 OCR calls per 60 s
 - All uploads auto-deleted after 24 h via R2 lifecycle rule

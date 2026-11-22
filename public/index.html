@@ -302,7 +302,7 @@
       <span class="kbd">⌘V</span> / <span class="kbd">Ctrl+V</span> to paste · drag &amp; drop · or click to browse
     </div>
     <div class="drop-hint">folders upload as .zip · <a href="#" id="pick-folder">pick a folder</a></div>
-    <div class="drop-sub" id="drop-sub">images → WebP · any file ≤ 400 MB (1.46 GB unlocked) · 24h TTL · sent straight to storage</div>
+    <div class="drop-sub" id="drop-sub">images → WebP · any file ≤ 400 MB (5 GB unlocked) · 24h TTL · sent straight to storage</div>
     <div class="format-seg" id="format-seg" role="group" aria-label="Image output format">
       <span class="format-label">images →</span>
       <button type="button" data-fmt="webp" class="active">WEBP</button>
@@ -369,7 +369,7 @@
 (() => {
   const MAX_IMAGE_BYTES = 15 * 1024 * 1024
   const MAX_DOC_BYTES = 400 * 1024 * 1024
-  const MAX_DOC_BYTES_ADMIN = 1572864000   // 1.46 GB per file once unlocked
+  const MAX_DOC_BYTES_ADMIN = 5_000_000_000 // 5 GB per file once unlocked
   const MAX_DIMENSION = 4096
   const RECENT_KEY = 'docshare.recent'
   const MAX_RECENT = 200
@@ -1313,8 +1313,8 @@
   // relative to the folder's parent so the zip unpacks into <name>/.
   async function zipFolder(folder, onProgress) {
     const total = folder.files.reduce((n, f) => n + f.file.size, 0)
-    const docMax = docLimit()
-    if (total > docMax) throw new Error(`folder too large (${fmtSize(total)}, ${fmtSize(docMax)} max)`)
+    const maxZip = Math.min(docLimit(), 0xffffffff - 1024 * 1024)
+    if (total > maxZip) throw new Error(`folder too large (${fmtSize(total)}, ${fmtSize(maxZip)} max)`)
     if (folder.files.length + folder.dirs.length > 65535) throw new Error('folder has too many files (65535 max)')
     if (!folder.files.length) throw new Error('folder is empty')
     const enc = new TextEncoder()
@@ -1631,8 +1631,8 @@
     const sub = $('drop-sub')
     if (sub) {
       sub.textContent = fmt === 'png'
-        ? 'images → PNG (lossless, larger) · any file ≤ 400 MB (1.46 GB unlocked) · 24h TTL · sent straight to storage'
-        : 'images → WebP · any file ≤ 400 MB (1.46 GB unlocked) · 24h TTL · sent straight to storage'
+        ? 'images → PNG (lossless, larger) · any file ≤ 400 MB (5 GB unlocked) · 24h TTL · sent straight to storage'
+        : 'images → WebP · any file ≤ 400 MB (5 GB unlocked) · 24h TTL · sent straight to storage'
     }
   }
   document.querySelectorAll('#format-seg button').forEach((b) => {

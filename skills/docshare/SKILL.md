@@ -124,7 +124,7 @@ limit is 50 MB:
 - `DOCSHARE_ENDPOINT=https://your.example docshare file` targets another
   docshare deployment.
 - `DOCSHARE_ADMIN_KEY` (instance owner only) raises the per-file cap to
-  1.46 GB and skips the daily cap. The script sends it in a header file, never
+  5 GB and skips the daily cap. The script sends it in a header file, never
   in argv.
 
 ## Raw API (no script)
