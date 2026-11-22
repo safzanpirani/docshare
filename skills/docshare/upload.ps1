@@ -73,9 +73,20 @@ function Get-OwnerToken {
   return (Get-Content -LiteralPath $file -Raw).Trim()
 }
 
+function Get-AdminKey {
+  if ($env:DOCSHARE_ADMIN_KEY) { return $env:DOCSHARE_ADMIN_KEY }
+  $file = Join-Path (Join-Path (Join-Path $HOME '.config') 'docshare') 'admin-key'
+  if (Test-Path -LiteralPath $file) {
+    $v = (Get-Content -LiteralPath $file -Raw).Trim()
+    if ($v) { return $v }
+  }
+  return $null
+}
+
 function Get-Headers {
   $h = @{ 'x-owner-token' = (Get-OwnerToken); 'accept' = 'application/json' }
-  if ($env:DOCSHARE_ADMIN_KEY) { $h['x-admin-key'] = $env:DOCSHARE_ADMIN_KEY }
+  $akey = Get-AdminKey
+  if ($akey) { $h['x-admin-key'] = $akey }
   return $h
 }
 
@@ -171,11 +182,10 @@ function Send-File($Path, $FileName) {
   if ($size -eq 0) { Die "${FileName}: file is empty" 65 }
   $mime = Get-Mime $Path $FileName
 
-  # 1) presign — reserves an id without consuming daily quota.
+  # 1) presign — reserves an id, charges the daily quota, returns a PUT URL.
   $body = @{ filename = $FileName; size = $size; contentType = $mime }
   if ($Force) { $body.force = $true }
   if ($MakeRoom) { $body.makeRoom = $true }
-  $waited = 0
   while ($true) {
     Say "Preparing $FileName ($(Format-Size $size))"
     $r = Invoke-Api 'Post' '/api/doc/presign' $body
@@ -200,7 +210,7 @@ function Send-File($Path, $FileName) {
     Say "Uploading $FileName, attempt $attempt/3"
     try {
       Invoke-WebRequest -Method Put -Uri $presign.putUrl -ContentType $mime `
-        -InFile $Path -UseBasicParsing -TimeoutSec 900 | Out-Null
+        -InFile $Path -UseBasicParsing -TimeoutSec 1800 | Out-Null
       break
     } catch {
       if ($attempt -eq 3) { Die "${FileName}: upload failed after 3 attempts; not finalized ($($_.Exception.Message))" $EX_SERVER }
@@ -209,14 +219,18 @@ function Send-File($Path, $FileName) {
     }
   }
 
-  # 3) finalize — publishes immutable bytes and charges actual-size quotas.
+  # 3) finalize — confirms the object landed and enforces the size cap.
   Say "Finalizing $FileName"
   $r = Invoke-Api 'Post' '/api/doc/finalize' @{ id = $presign.id }
+  if ($r.Status -in 502, 504, 524) {
+    Say "Finalize timed out at edge (HTTP $($r.Status)); checking completion"
+    $r = Invoke-Api 'Post' '/api/doc/finalize' @{ id = $presign.id }
+  }
   if (-not (Test-Ok $r)) { Fail "${FileName}: finalize" $r }
 
   $url = $presign.downloadUrl
   if ($Json) {
-    [pscustomobject]@{ id = $presign.id; url = $url; rawUrl = "$url`?raw=1"; filename = $FileName; size = $r.Body.size; expiresAt = $r.Body.expiresAt } |
+    [pscustomobject]@{ id = $presign.id; url = $url; rawUrl = "$url`?raw=1"; filename = $FileName; size = $size; expiresAt = $presign.expiresAt } |
       ConvertTo-Json -Compress
   } elseif ($Raw) {
     "$url`?raw=1"

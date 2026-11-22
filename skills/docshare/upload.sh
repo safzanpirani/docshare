@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # docshare — upload files to a docshare instance and manage your uploads.
 #
-#   upload.sh [options] <file|dir|->... upload; prints one URL per file
+#   upload.sh [options] <file|dir|->... upload; prints one URL and one
+#                                       docshare://<id> address per file
 #                                       (a directory uploads as <dir>.zip)
+#   upload.sh open <address|url|id>     show an upload's URL and metadata
 #   upload.sh ls [--json]               list your uploads (newest first)
-#   upload.sh rm <url|id>... | --all    delete uploads
+#   upload.sh rm <address|url|id>... | --all
+#                                       delete uploads
 #   upload.sh usage [--json]            daily quota and service storage
 #   upload.sh make-room [bytes] [--dry-run]
 #                                       delete your oldest uploads until
@@ -18,6 +21,7 @@ set -euo pipefail
 ENDPOINT="${DOCSHARE_ENDPOINT:-https://docs.safzan.dev}"
 ENDPOINT="${ENDPOINT%/}"
 TOKEN_FILE="${DOCSHARE_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/docshare/owner-token}"
+ADMIN_KEY_FILE="${DOCSHARE_ADMIN_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/docshare/admin-key}"
 
 # Exit codes callers can branch on.
 EX_SERVER=2   # network failure or unexpected server response
@@ -28,10 +32,15 @@ EX_UNAVAILABLE=69
 
 usage() {
   cat <<'EOF'
-usage: docshare [options] <file|dir|->...    upload files, print one URL each;
+usage: docshare [options] <file|dir|->...    upload files, print one URL and
+                                             docshare://<id> address each;
                                              a directory uploads as <dir>.zip
+       docshare open <address|url|id> [--json]
+                                             show an upload's URL, name, size
+                                             and expiry (read only)
        docshare ls [--json]                  list your uploads
-       docshare rm <url|id>... | rm --all    delete uploads
+       docshare rm <address|url|id>... | rm --all
+                                             delete uploads
        docshare usage [--json]               daily quota + service storage
        docshare make-room [bytes] [--dry-run]
                                              delete your oldest uploads until
@@ -40,8 +49,8 @@ usage: docshare [options] <file|dir|->...    upload files, print one URL each;
 upload options:
   --force        admin-only size override (up to 5 GB; storage cap still applies)
   --raw          print the ?raw=1 URL (give this to another agent to read)
-  --json         print one JSON object per file: id, url, rawUrl, filename,
-                 size, expiresAt
+  --json         print one JSON object per file: id, address, url, rawUrl,
+                 filename, size, expiresAt
   --make-room    if a daily/storage cap blocks the upload, delete your oldest
                  uploads to fit it (reported on stderr)
   -n, --name N   filename for stdin (-) uploads (default: stdin.txt)
@@ -51,11 +60,19 @@ environment:
   DOCSHARE_ENDPOINT     server (default https://docs.safzan.dev)
   DOCSHARE_OWNER_TOKEN  owner token; default is read from, or created in,
                         ~/.config/docshare/owner-token
-  DOCSHARE_ADMIN_KEY    admin key for the instance owner (bigger files, no
-                        daily cap)
+  DOCSHARE_ADMIN_KEY    admin key for the instance owner (up to 5 GB, no
+                        daily cap; default read from ~/.config/docshare/admin-key
+                        if present)
+
+addresses:
+  docshare://<id> names one upload (<id> is 8-32 letters and digits). An
+  upload prints it beside the URL (on stderr when stdout is not a terminal,
+  so `url=$(docshare f)` still gets just the URL); open, rm, and a bare
+  `docshare <address>` take it wherever they take an id or URL. Opening an
+  address never writes.
 
 exit codes: 0 ok, 2 server/network error, 3 refused by a cap or rate limit,
-64 bad usage, 66 missing file
+64 bad usage or malformed address, 66 missing file or no such upload
 EOF
 }
 
@@ -113,6 +130,24 @@ time_left() {
   else printf '%dm left' $(( left / 60 )); fi
 }
 
+# The address of an upload: docshare://<id>. Ids are letters and digits only,
+# so the id needs no percent-encoding.
+address_of() { printf 'docshare://%s' "$1"; }
+
+# Percent-encode a filename the way the server builds share URLs
+# (encodeURIComponent), byte by byte.
+uri_encode() {
+  local LC_ALL=C s=$1 out="" c i
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    case "$c" in
+      [A-Za-z0-9._~!*\'\(\)-]) out+=$c ;;
+      *) out+=$(printf '%%%02X' $(( $(printf '%d' "'$c") & 255 ))) ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
 # ---------------------------------------------------------------- identity
 
 # The owner token proves which uploads are yours (for ls/rm/make-room). The
@@ -134,13 +169,20 @@ TMPZIP=""
 cleanup() { rm -f "$HDRCFG" "$TMPIN"; [ -z "$TMPZIP" ] || rm -rf "$TMPZIP"; }
 trap cleanup EXIT
 
+admin_key() {
+  if [ -n "${DOCSHARE_ADMIN_KEY:-}" ]; then printf '%s' "$DOCSHARE_ADMIN_KEY"; return; fi
+  if [ -s "$ADMIN_KEY_FILE" ]; then tr -d '[:space:]' <"$ADMIN_KEY_FILE"; fi
+}
+
 header_config() {
   [ -n "$HDRCFG" ] && return
   HDRCFG=$(mktemp "${TMPDIR:-/tmp}/docshare.XXXXXX")
   chmod 600 "$HDRCFG"
   printf 'header = "x-owner-token: %s"\n' "$(owner_token)" >>"$HDRCFG"
-  if [ -n "${DOCSHARE_ADMIN_KEY:-}" ]; then
-    printf 'header = "x-admin-key: %s"\n' "$DOCSHARE_ADMIN_KEY" >>"$HDRCFG"
+  local akey
+  akey=$(admin_key)
+  if [ -n "$akey" ]; then
+    printf 'header = "x-admin-key: %s"\n' "$akey" >>"$HDRCFG"
   fi
 }
 
@@ -220,7 +262,7 @@ upload_one() { # upload_one <path> <name>
   [ "$size" -gt 0 ] || die "$name: file is empty" 65
   mime=$(mime_for "$path" "$name")
 
-  # 1) presign — reserves an id without consuming daily quota.
+  # 1) presign — reserves an id, charges the daily quota, returns a PUT URL.
   body="{\"filename\":$(json_str "$name"),\"size\":$size,\"contentType\":$(json_str "$mime")"
   [ "$MAKE_ROOM" = 1 ] && body="$body,\"makeRoom\":true"
   [ "${FORCE:-0}" = 1 ] && body="$body,\"force\":true"
@@ -247,9 +289,10 @@ upload_one() { # upload_one <path> <name>
   puturl=$(json_field "$BODY" putUrl)
   dlurl=$(json_field "$BODY" downloadUrl)
   [ -n "$id" ] && [ -n "$puturl" ] && [ -n "$dlurl" ] || die "$name: presign returned incomplete upload metadata" "$EX_SERVER"
+  local presigned=$BODY
 
   # 2) PUT the bytes straight to R2. curl streams the file. A stalled transfer
-  # fails within 60 s; every attempt has a 15 min ceiling.
+  # fails within 60 s; every attempt has a 30 min ceiling.
   progress=(--silent)
   [ "$QUIET" = 1 ] || [ ! -t 2 ] || progress=(--progress-bar)
   for attempt in 1 2 3; do
@@ -266,18 +309,32 @@ upload_one() { # upload_one <path> <name>
   done
 
   # 3) finalize — publishes immutable bytes and charges actual-size quotas.
+  # Multi-GB R2 server-side copies can outlive the edge response window (502/524);
+  # finalize is idempotent once published, so retry once on 5xx.
   say "Finalizing $name"
   api POST /api/doc/finalize "{\"id\":\"$id\"}"
+  if [ "$STATUS" = 502 ] || [ "$STATUS" = 504 ] || [ "$STATUS" = 524 ]; then
+    say "Finalize timed out at edge (HTTP $STATUS); checking completion"
+    api POST /api/doc/finalize "{\"id\":\"$id\"}"
+  fi
   ok || fail_response "$name: finalize"
-
+  local address url
+  address=$(address_of "$id")
   if [ "$JSON" = 1 ]; then
-    printf '{"id":"%s","url":%s,"rawUrl":%s,"filename":%s,"size":%s,"expiresAt":%s}\n' \
-      "$id" "$(json_str "$dlurl")" "$(json_str "$dlurl?raw=1")" "$(json_str "$name")" "$size" \
-      "$(json_field "$BODY" expiresAt)"
-  elif [ "$RAW" = 1 ]; then
-    echo "$dlurl?raw=1"
+    printf '{"id":"%s","address":"%s","url":%s,"rawUrl":%s,"filename":%s,"size":%s,"expiresAt":%s}\n' \
+      "$id" "$address" "$(json_str "$dlurl")" "$(json_str "$dlurl?raw=1")" "$(json_str "$name")" "$size" \
+      "$(json_field "$presigned" expiresAt)"
+    return
+  fi
+  url=$dlurl
+  [ "$RAW" = 1 ] && url="$dlurl?raw=1"
+  # At a terminal the address sits beside the URL. Captured or piped stdout
+  # keeps only the URL, as callers expect, and the address goes to stderr.
+  if [ -t 1 ]; then
+    printf '%s\t%s\n' "$url" "$address"
   else
-    echo "$dlurl"
+    echo "$url"
+    say "$address"
   fi
 }
 
@@ -357,32 +414,95 @@ cmd_ls() {
   done
   api GET /api/mine
   ok || fail_response "ls"
-  if [ "$json" = 1 ]; then printf '%s\n' "$BODY"; return; fi
+  # Give every item its address beside its id.
+  if [ "$json" = 1 ]; then
+    printf '%s\n' "$BODY" | sed -E 's/"id":"([A-Za-z0-9]+)"/"id":"\1","address":"docshare:\/\/\1"/g'
+    return
+  fi
   local items
   items=$(json_items "$BODY")
   if [ -z "$items" ]; then echo "docshare: no uploads" >&2; return; fi
   while IFS= read -r item; do
     kind=$(json_field "$item" kind)
-    printf '%s\t%s\t%s\t%s\t%s%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s%s\n' \
       "$(json_field "$item" id)" \
       "$(human_size "$(json_field "$item" size)")" \
       "$(time_left "$(json_field "$item" expiresAt)")" \
       "$( [ "$kind" = image ] && echo "image.$(json_field "$item" format)" || json_field "$item" filename)" \
       "$(json_field "$item" url)" \
+      "$(address_of "$(json_field "$item" id)")" \
       "$( [ "$(json_field "$item" matchedBy)" = token ] || printf '\t(same IP, not your token)' )"
   done <<<"$items"
 }
 
-# Accept a share URL (/d/<id>/..., /i/<id>.webp) or a bare id.
+# Accept a docshare://<id> address, a share URL (/d/<id>/..., /i/<id>.webp)
+# or a bare id.
 id_from() {
   local ref=$1 id
   case "$ref" in
+    docshare://*)
+      id=${ref#docshare://}
+      printf '%s' "$id" | grep -qE '^[A-Za-z0-9]{8,32}$' \
+        || die "malformed address: $ref (expected docshare://<id>, where <id> is 8-32 letters and digits)" "$EX_USAGE"
+      printf '%s' "$id"; return ;;
     *"/d/"*) id=${ref#*/d/}; id=${id%%[/?#]*} ;;
     *"/i/"*) id=${ref#*/i/}; id=${id%%.*} ;;
     *) id=$ref ;;
   esac
-  printf '%s' "$id" | grep -qE '^[A-Za-z0-9]{8,32}$' || die "not a docshare URL or id: $ref" "$EX_USAGE"
+  printf '%s' "$id" | grep -qE '^[A-Za-z0-9]{8,32}$' || die "not a docshare address, URL or id: $ref (expected docshare://<id>)" "$EX_USAGE"
   printf '%s' "$id"
+}
+
+# Read only: resolve an upload to its share URL and show what the server knows
+# about it (GET /api/info/<id>). Never writes.
+cmd_open() {
+  local json=0 ref="" id address kind format filename url size expires status secs when
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown open option: $1" "$EX_USAGE" ;;
+      *) [ -z "$ref" ] || die "open takes one address, got another: $1" "$EX_USAGE"; ref=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$ref" ] || die "usage: docshare open <docshare://id | url | id>" "$EX_USAGE"
+  id=$(id_from "$ref")
+  address=$(address_of "$id")
+  api GET "/api/info/$id"
+  [ "$STATUS" != 404 ] || die "$address: no such upload (deleted, expired, or never existed)" "$EX_NOINPUT"
+  ok || fail_response "open $address"
+
+  kind=$(json_field "$BODY" kind)
+  size=$(json_field "$BODY" size)
+  expires=$(json_field "$BODY" expiresAt)
+  if [ "$kind" = image ]; then
+    format=$(json_field "$BODY" format)
+    filename="image.$format"
+    url="$ENDPOINT/i/$id.$format"
+  else
+    filename=$(json_field "$BODY" filename)
+    [ -n "$filename" ] || filename=$id
+    url="$ENDPOINT/d/$id/$(uri_encode "$filename")"
+  fi
+  secs=$(( ${expires:-0} / 1000 ))
+  if [ "$kind" != image ] && [ "$(json_field "$BODY" finalized)" != true ]; then status=incomplete
+  elif [ "$secs" -le "$(date +%s)" ]; then status=expired
+  else status=live; fi
+
+  if [ "$json" = 1 ]; then
+    printf '{"id":"%s","address":"%s","kind":%s,"url":%s,"filename":%s,"size":%s,"expiresAt":%s,"status":"%s"}\n' \
+      "$id" "$address" "$(json_str "${kind:-doc}")" "$(json_str "$url")" "$(json_str "$filename")" \
+      "${size:-0}" "${expires:-0}" "$status"
+    return
+  fi
+  when=$(date -u -r "$secs" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -d "@$secs" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || true)
+  printf 'address  %s\nurl      %s\nname     %s\nsize     %s\n' "$address" "$url" "$filename" "$(human_size "${size:-0}")"
+  case "$status" in
+    live) printf 'status   live, expires %s (%s)\n' "$when" "$(time_left "$expires")" ;;
+    expired) printf 'status   expired %s; the server deletes it shortly\n' "$when" ;;
+    incomplete) printf 'status   incomplete: the upload was never finalized\n' ;;
+  esac
 }
 
 cmd_rm() {
@@ -480,9 +600,12 @@ QUIET=0
 case "$1" in
   -h|--help|help) usage ;;
   ls|list) shift; cmd_ls "$@" ;;
+  open|info) shift; cmd_open "$@" ;;
   rm|delete) shift; cmd_rm "$@" ;;
   usage|quota) shift; cmd_usage "$@" ;;
   make-room) shift; cmd_make_room "$@" ;;
+  # An address opens (read only); it never uploads.
+  docshare://*) cmd_open "$@" ;;
   # A file literally named like a subcommand still uploads: `docshare ./ls`.
   *) cmd_upload "$@" ;;
 esac

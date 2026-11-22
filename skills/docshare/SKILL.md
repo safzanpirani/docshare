@@ -1,6 +1,6 @@
 ---
 name: docshare
-description: Upload local files, piped output, or images to a docshare instance (default https://docs.safzan.dev) and get a 24h share URL, then list, delete, or make room among your own uploads. Use when the user wants to share a local file with another LLM/agent, hand a build artifact / log / screenshot / document to a remote tool, or says "upload this", "give me a link to this file", "docshare it", "share this with the other agent". Also use when a docshare upload fails on a daily or storage limit, or the user wants to see or delete what they uploaded. Files up to 400 MB. The URL renders in a browser (markdown, code, PDF, media) and serves raw bytes to curl/agents.
+description: Upload local files, piped output, or images to a docshare instance (default https://docs.safzan.dev) and get a 24h share URL and a docshare://<id> address, then open an address, list, delete, or make room among your own uploads. Use when the user wants to share a local file with another LLM/agent, hand a build artifact / log / screenshot / document to a remote tool, or says "upload this", "give me a link to this file", "docshare it", "share this with the other agent". Also use when a docshare upload fails on a daily or storage limit, or the user wants to see or delete what they uploaded. Files up to 400 MB (5 GB with the owner admin key). The URL renders in a browser (markdown, code, PDF, media) and serves raw bytes to curl/agents.
 ---
 
 # docshare
@@ -17,16 +17,17 @@ the script next to this file: `upload.sh` (macOS, Linux, WSL, git-bash) or
 Windows the switches are PowerShell style (`-Json`, `-Raw`, `-MakeRoom`).
 
 ```bash
-docshare report.pdf                 # prints the share URL
+docshare report.pdf                 # prints the share URL and its docshare://<id> address
 docshare a.log b.log c.png          # one URL per line, in order
 docshare ./build/                   # a directory uploads as build.zip
 some-cmd 2>&1 | docshare - -n build.log   # upload piped output
 docshare --raw notes.md             # URL with ?raw=1, for another agent to read
-docshare --json dist.zip            # {"id","url","rawUrl","filename","size","expiresAt"}
+docshare --json dist.zip            # {"id","address","url","rawUrl","filename","size","expiresAt"}
 docshare --make-room big.zip        # if a limit blocks it, delete your oldest uploads first
 
-docshare ls                         # your uploads: id, size, time left, name, URL
-docshare rm <url-or-id>...          # delete specific uploads
+docshare ls                         # your uploads: id, size, time left, name, URL, address
+docshare open docshare://<id>       # URL, name, size, expiry, live/expired (read only)
+docshare rm <address-url-or-id>...  # delete specific uploads
 docshare rm --all                   # delete every upload made with your token
 docshare usage                      # today's quota and service storage
 docshare make-room 50000000 --dry-run   # what would be deleted to fit 50 MB
@@ -34,19 +35,26 @@ docshare make-room 50000000 --dry-run   # what would be deleted to fit 50 MB
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$HOME\.claude\skills\docshare\upload.ps1" C:\path\to\file
-# same subcommands: ls, rm, usage, make-room; switches: -Raw -Json -MakeRoom -Quiet -All -DryRun
+# same subcommands: ls, rm, usage, make-room (not open or addresses); switches: -Raw -Json -MakeRoom -Quiet -All -DryRun
 # piped input: use -Stdin -Name build.log (Windows PowerShell 5.1 rejects a bare '-')
 ```
 
 Stdout carries only results (URLs or JSON). Progress and errors go to stderr.
+
+Every upload has an address, `docshare://<id>`, to cite in notes, commits or
+messages. At a terminal the upload prints it beside the URL; when stdout is
+captured (`url=$(docshare f)`) stdout stays just the URL and the address goes
+to stderr. `docshare open <address>` (or bare `docshare <address>`) resolves it
+to the share URL with name, size and expiry, and never writes; `rm` takes it
+too. A malformed address exits 64; an upload that is gone exits 66.
 
 | Exit | Meaning | What to do |
 |---|---|---|
 | 0 | success | |
 | 2 | network or server error | read the stderr line; retry once |
 | 3 | a daily/storage cap or rate limit refused it | see "When an upload is refused" |
-| 64 | bad arguments | check `--help` |
-| 66 | file not found | fix the path |
+| 64 | bad arguments or malformed address | check `--help` |
+| 66 | file not found, or no such upload for `open` | fix the path; the upload expired or was deleted |
 
 ## Which URL to hand over
 
@@ -116,16 +124,19 @@ limit is 50 MB:
 
 - The user wants a long-lived URL. Uploads are deleted after 24 h.
 - The file contains secrets you wouldn't put on a third-party host.
-- The file is over 400 MB.
+- The file is over 400 MB (or over 5 GB even with `DOCSHARE_ADMIN_KEY` / `~/.config/docshare/admin-key`).
 - The user already has their own hosting and didn't ask for docshare.
 
 ## Other deployments and the admin key
 
 - `DOCSHARE_ENDPOINT=https://your.example docshare file` targets another
   docshare deployment.
-- `DOCSHARE_ADMIN_KEY` (instance owner only) raises the per-file cap to
-  5 GB and skips the daily cap. The script sends it in a header file, never
-  in argv.
+- `DOCSHARE_ADMIN_KEY` (instance owner only; auto-loaded from
+  `~/.config/docshare/admin-key` if present) raises the per-file cap to
+  5 GB (R2 single-PUT ceiling) and skips the daily cap. The script sends it in
+  a header file, never in argv. Global storage cap (9 GB) and 24 h TTL still
+  apply. Pass `--force` only against instances whose `MAX_ADMIN_DOC_BYTES` is
+  configured lower than 5 GB.
 
 ## Raw API (no script)
 
@@ -140,9 +151,6 @@ curl -s -X DELETE -H "x-owner-token: $T" <share URL>  # delete
 curl -s -H "x-owner-token: $T" https://docs.safzan.dev/api/mine   # list
 ```
 
-Files over 100 MB use the required three-step flow
+Files over 100 MB use the three-step presigned flow
 (`/api/doc/presign` → PUT to R2 → `/api/doc/finalize`). The script always
-uses that flow. Presigning does not consume daily quota; finalize publishes
-immutable bytes and charges their actual size. The direct PUT must send exactly
-the declared Content-Length (the scripts set it automatically for the file).
-Errors are JSON `{"error": "<code>", "hint": "..."}`.
+uses that flow. Errors are JSON `{"error": "<code>", "hint": "..."}`.
