@@ -78,6 +78,7 @@ function confirmDialog({ title, message, confirmLabel = 'Confirm', danger = fals
   return new Promise((resolve) => {
     const back = $('confirm')
     const ok = $('confirm-ok')
+    if (back.classList.contains('open')) return resolve(false)
     const cancel = $('confirm-cancel')
     $('confirm-title').textContent = title
     $('confirm-msg').textContent = message
@@ -98,7 +99,6 @@ function confirmDialog({ title, message, confirmLabel = 'Confirm', danger = fals
     const onBack = (e) => { if (e.target === back) done(false) }
     const onKey = (e) => {
       if (e.key === 'Escape') done(false)
-      else if (e.key === 'Enter') done(true)
     }
     ok.addEventListener('click', onOk)
     cancel.addEventListener('click', onCancel)
@@ -398,7 +398,8 @@ function itemEl(item) {
   } else if (isDoc) {
     const thumb = document.createElement('div')
     thumb.className = 'thumb doc'
-    thumb.innerHTML = svgFile() + `<div class="ext">${isSet ? `${item.count || parseInt(item.filename) || ''}×` : extOf(item.filename)}</div>`
+    thumb.innerHTML = svgFile() + '<div class="ext"></div>'
+    thumb.lastChild.textContent = isSet ? `${item.count || parseInt(item.filename) || ''}×` : extOf(item.filename)
     el.appendChild(thumb)
   } else {
     const thumb = document.createElement('div')
@@ -539,10 +540,9 @@ function itemEl(item) {
     // state: entries saved before the PNG toggle existed have no `format`,
     // and the URL is always authoritative.
     const imgExt = (item.url.match(/\.(webp|png)(?:$|\?)/) || [])[1] || 'webp'
-    const cmd = isDoc
-      ? `curl -L -o "${item.filename || item.id}" ${item.url}`
-      : `curl -o ${item.id}.${imgExt} ${item.url}`
-    copy(cmd, 'cURL copied')
+    const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`
+    const name = isDoc ? item.filename || item.id : `${item.id}.${imgExt}`
+    copy(`curl -L -o ${quote(name)} ${quote(item.url)}`, 'cURL copied')
   })
   if (!isSet) actions.appendChild(curlBtn)
 
@@ -745,7 +745,8 @@ function speedometer(total, prefix) {
 }
 async function countdown(seconds, prefix) {
   for (let s = seconds; s > 0; s--) {
-    setStatus(`${prefix}starts in ${s} s · two files can start each minute`)
+    stop.signal.throwIfAborted()
+    setStatus(`${prefix}trying again in ${s} s`)
     await new Promise((r) => setTimeout(r, 1000))
     stop.signal.throwIfAborted()
   }
@@ -788,6 +789,7 @@ async function uploadImage(file, prefix) {
 const ROOM_ERRORS = new Set(['daily_count', 'daily_bytes', 'storage_full'])
 async function offerMakeRoom(bytes) {
   const plan = await api('/api/make-room', adminHeaders(), { bytes, dryRun: true }).catch(() => ({}))
+  stop.signal.throwIfAborted()
   const doomed = plan.wouldDelete || []
   if (!plan.fits || !doomed.length) return false
   const names = doomed.map((i) => `“${i.filename || i.id}”`).join(', ')
@@ -809,12 +811,19 @@ async function uploadDoc(file, prefix) {
   const facts = file.type.startsWith('video/') ? await (await import('./up/images.js')).videoFacts(file) : {}
   const begin = async (makeRoom = false) => {
     for (;;) {
+      stop.signal.throwIfAborted()
       try {
         const res = await api('/api/doc/multipart', adminHeaders(), { filename: file.name, size: file.size, contentType: file.type || 'application/octet-stream', makeRoom })
         for (const e of res.evicted || []) removeRecent(e.id)
         return res
       } catch (e) {
-        if (e.code === 'rate_limited') { await countdown(e.body.retryAfter || 60, prefix); continue }
+        stop.signal.throwIfAborted()
+        if (e.code === 'rate_limited') {
+          await countdown(e.body.retryAfter || 60, prefix)
+          // The deletion plan may have changed while we waited.
+          makeRoom = false
+          continue
+        }
         if (!makeRoom && ROOM_ERRORS.has(e.code) && await offerMakeRoom(file.size)) { setStatus('making room…'); return begin(true) }
         throw e
       }
@@ -840,7 +849,7 @@ async function uploadOne(source, prefix) {
     const folder = await source.folder()
     setStatus(`${prefix}zipping ${folder.name}/ (${folder.files.length} file${folder.files.length === 1 ? '' : 's'})…`)
     try {
-      file = await zipFolder(folder, docLimit(), (share) => { showProgress(share); setStatus(`${prefix}zipping ${folder.name}/ ${Math.round(share * 100)}%…`) })
+      file = await zipFolder(folder, docLimit(), (share) => { stop.signal.throwIfAborted(); showProgress(share); setStatus(`${prefix}zipping ${folder.name}/ ${Math.round(share * 100)}%…`) })
     } finally { showProgress() }
   } else if (source.open) file = await source.open()
   // GIFs may move and SVGs have no pixels: both go up as they are.
@@ -863,51 +872,86 @@ const autocopy = (url, msg) => navigator.clipboard?.writeText(url).then(() => to
 // dropped next to it as { name, open: () => Promise<File> }.
 let uploading = false
 addEventListener('beforeunload', (e) => { if (uploading) e.preventDefault() })
+async function groupLink(done) {
+  // Collections share the image rate limit. Retry the link, not the files.
+  const ids = done.map((d) => d.id)
+  for (;;) {
+    try {
+      const c = await api('/api/collection', adminHeaders(), { ids })
+      pushRecent({ kind: 'collection', id: c.id, url: c.url, filename: `${c.count} files, one link`, count: c.count, size: done.reduce((n, d) => n + d.size, 0), uploadedAt: c.uploadedAt, expiresAt: c.expiresAt })
+      return c.url
+    } catch (e) {
+      if (e.code !== 'rate_limited') throw e
+      await countdown(e.body.retryAfter || 60, 'group link · ')
+    }
+  }
+}
+
 async function handleFiles(files) {
   const list = Array.from(files || []).filter(Boolean)
-  if (!list.length || uploading) return
+  if (!list.length) return
+  if (uploading) { toast('Upload in progress. Try again when it finishes.'); return }
   const multi = list.length > 1
-  const done = [], broken = []
+  let added = 0
+  again = []
   uploading = true
   retry.hidden = true
   cancel.hidden = false
   drop.classList.add('is-busy')
   try {
     for (const [i, f] of list.entries()) {
+      if (f.uploaded) continue
       stop = new AbortController()
       try {
         const item = await uploadOne(f, multi ? `${i + 1}/${list.length} · ` : '')
-        done.push(item)
+        list[i] = { uploaded: item }
+        added++
         pushRecent(item)
       } catch (e) {
-        if (e.name !== 'AbortError') { broken.push(f); if (!(e instanceof ApiError)) console.error(e) }
-        if (!multi) setStatus(explain(e), e.name !== 'AbortError')
-        else if (e.name !== 'AbortError') toast(`${f.name || 'file'}: ${explain(e)}`)
+        if (!stop.signal.aborted) {
+          if (!(e instanceof ApiError)) console.error(e)
+          if (multi) toast(`${f.name || 'file'}: ${explain(e)}`)
+          else setStatus(explain(e), true)
+        }
       }
-      if (cancelledAll) break
+      if (stop.signal.aborted) break
     }
-    if (done.length > 1) {
-      // Several files together also get one link for all of them.
-      try {
-        const c = await api('/api/collection', adminHeaders(), { ids: done.map((d) => d.id) })
-        pushRecent({ kind: 'collection', id: c.id, url: c.url, filename: `${c.count} files, one link`, count: c.count, size: done.reduce((n, d) => n + d.size, 0), uploadedAt: c.uploadedAt, expiresAt: c.expiresAt })
-        autocopy(c.url, `one link for ${c.count} files copied`)
-      } catch { /* each file has its own link */ }
-    } else if (done.length === 1) autocopy(done[0].url, 'uploaded · URL copied')
-    if (multi) setStatus(`${done.length} uploaded${broken.length ? ` · ${broken.length} failed` : ''}`, broken.length > 0)
-    else if (done.length) setStatus('')
+    const done = list.flatMap((f) => f.uploaded || [])
+    const remaining = list.length - done.length
+    if (remaining) again = list
+    if (stop.signal.aborted) {
+      setStatus(multi ? `cancelled · ${done.length} uploaded` : 'cancelled')
+      return
+    }
+    if (multi) {
+      let summary = `${done.length} uploaded${remaining ? ` · ${remaining} failed` : ''}`
+      if (added && done.length > 1) {
+        setStatus('creating group link…')
+        try {
+          const url = await groupLink(done)
+          if (!remaining && !stop.signal.aborted) autocopy(url, `one link for ${done.length} files copied`)
+        } catch {
+          summary += stop.signal.aborted ? ' · group link cancelled' : ' · no group link'
+        }
+      }
+      setStatus(summary, remaining > 0)
+    } else if (added) {
+      autocopy(done[0].url, 'uploaded · URL copied')
+      setStatus('')
+    }
   } finally {
-    uploading = cancelledAll = false
+    uploading = false
+    stop = undefined
     cancel.hidden = true
     drop.classList.remove('is-busy')
-    if (broken.length) { again = broken; retry.hidden = false }
+    retry.hidden = !again.length
     refreshUsage()
   }
 }
-let again = [], cancelledAll = false
+let again = []
 const cancel = $('cancel'), retry = $('retry')
-cancel.addEventListener('click', (e) => { e.stopPropagation(); cancelledAll = true; stop?.abort() })
-retry.addEventListener('click', (e) => { e.stopPropagation(); handleFiles(again) })
+cancel.addEventListener('click', (e) => { e.stopPropagation(); stop?.abort() })
+retry.addEventListener('click', (e) => { e.stopPropagation(); if (!retry.hidden) handleFiles(again) })
 
 // Paste raw text anywhere on the page → upload it as a .txt snippet.
 function uploadSnippet(text) {
@@ -936,7 +980,9 @@ const canShare = !!navigator.share && matchMedia('(pointer: coarse)').matches
 
 // ----- input wiring -----
 drop.addEventListener('click', () => { if (!uploading) fileInput.click() })
-drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click() } })
+drop.addEventListener('keydown', (e) => {
+  if (e.target === drop && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); if (!uploading) fileInput.click() }
+})
 fileInput.addEventListener('change', () => {
   if (fileInput.files?.length) handleFiles(fileInput.files)
   fileInput.value = ''
@@ -946,16 +992,21 @@ $('pick-folder').addEventListener('click', (e) => {
   // The drop zone is itself a click-to-browse target.
   e.preventDefault()
   e.stopPropagation()
-  folderInput.click()
+  if (!uploading) folderInput.click()
 })
-folderInput.addEventListener('change', async () => {
+folderInput.addEventListener('change', () => {
   const files = Array.from(folderInput.files || [])
   folderInput.value = ''
   if (!files.length) return
-  const { folderFromPicked } = await import('./up/zip.js')
-  const folder = folderFromPicked(files)
-  handleFiles([{ name: folder.name, folder: async () => folder }])
+  handleFiles([{ name: files[0].webkitRelativePath.split('/')[0], folder: async () => (await import('./up/zip.js')).folderFromPicked(files) }])
 })
+// The busy drop zone ignores pointer events. Keep a second drop from opening the file over this page.
+for (const type of ['dragover', 'drop']) window.addEventListener(type, (e) => {
+  if (!uploading || !e.dataTransfer?.types.includes('Files')) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (type === 'drop') toast('Upload in progress. Try again when it finishes.')
+}, true)
 ;['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('is-drag') }))
 ;['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('is-drag') }))
 drop.addEventListener('drop', (e) => {
