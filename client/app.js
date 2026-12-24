@@ -843,7 +843,8 @@ async function uploadOne(source, prefix) {
       file = await zipFolder(folder, docLimit(), (share) => { showProgress(share); setStatus(`${prefix}zipping ${folder.name}/ ${Math.round(share * 100)}%…`) })
     } finally { showProgress() }
   } else if (source.open) file = await source.open()
-  if (file.type && /^image\/(?!svg)/.test(file.type)) {
+  // GIFs may move and SVGs have no pixels: both go up as they are.
+  if (/^image\/(png|jpe?g|webp|bmp|avif|heic|heif)$/.test(file.type)) {
     try { return await uploadImage(file, prefix) }
     catch (e) {
       if (!(e && e.message === 'cannot decode image')) throw e

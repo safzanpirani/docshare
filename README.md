@@ -17,8 +17,8 @@ previews get the bytes from the same link.
 | glb | the model in 3D |
 | anything else | name, type, size and a download button |
 
-- **Pictures** from the upload page become WebP (or PNG:
-  Settings), with optional Gemini OCR. Animated GIFs and SVGs are never converted.
+- **Pictures** from the upload page become WebP (or PNG,
+  picked on the page), with optional Gemini OCR. Animated GIFs and SVGs are never converted.
 - **Other files** (≤ 400 MB) upload in parts of 16 MB. A failed part is sent
   again, and picking the same file again continues an upload that was cut off.
 - **Several files** dropped together also get one link for all of them (`/c/<id>`).
