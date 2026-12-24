@@ -146,8 +146,6 @@ class Upload {
   }
   say(text, bad = false) { this.note.textContent = text; this.note.classList.toggle('bad', bad) }
   progress(share) {
-    this.share = share
-    onDesk()
     this.fill.style.transform = `scaleX(${share})`
     this.track.setAttribute('aria-valuenow', Math.round(share * 100))
   }
@@ -171,32 +169,6 @@ class Upload {
     if (s === 'finishing') this.say('Finishing…')
   }
 }
-// ---- the desk: a hand holds a sheet, the upload folds it, the hand throws it
-let desk
-let batch = []
-function onDesk() {
-  if (!desk || !batch.length) return
-  desk.progress(batch.reduce((n, u) => n + (u.over ? 1 : u.share || 0), 0) / batch.length, batch.length > 1 ? `${batch.length} files` : batch[0].name)
-}
-import('./scene.ts').then((m) => { desk = m.desk($('sky'), $('scene')); document.body.classList.add('on'); onDesk() }).catch(() => undefined) // the flat sheet stays
-
-// Phones allow copying only right after a tap: then the button on the ticket does it.
-const copyQuietly = (url) => navigator.clipboard?.writeText(url).then(() => toast('Link copied'), () => undefined)
-
-function showTicket(item) {
-  const share = navigator.share && matchMedia('(pointer: coarse)').matches
-  $('ticket').hidden = false
-  $('ticket').replaceChildren(
-    el('p', {}, nameOf(item)),
-    el('a', { class: 'link', href: item.url }, item.url.replace(/^https?:\/\//, '').replace(/(\/[dc]\/[^/]+)\/.*$/, '$1')),
-    el('div', { class: 'do' },
-      share ? button('Send it', () => navigator.share({ url: item.url }).catch(() => undefined), { class: 'btn primary' }) : null,
-      button('Copy link', () => copyText(item.url, 'Link copied'), { class: share ? 'btn' : 'btn primary' }),
-      button('QR code', () => showQr(item.url), { class: 'btn mouse' })))
-  $('ticket').style.animation = 'none'; void $('ticket').offsetWidth; $('ticket').style.animation = ''
-  $('ticket').scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-}
-
 const eta = (s) => (s < 5 ? 'a few seconds left' : s < 90 ? `${Math.ceil(s / 5) * 5} seconds left` : s < 5400 ? `${Math.round(s / 60)} minutes left` : `${Math.round(s / 3600)} hours left`)
 
 async function waitForTurn(up, seconds) {
@@ -286,18 +258,13 @@ async function start(sources) {
   const ups = sources.filter(Boolean).map((s) => new Upload(s))
   if (!ups.length) return
   $('active').prepend(...ups.map((u) => u.row))
-  $('scene').scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  $('ticket').hidden = true
-  batch = ups
-  onDesk()
+  $('drop').scrollIntoView({ block: 'nearest' })
   busy++
   const results = new Array(ups.length)
   const attempt = async (u, i) => {
     u.stop = new AbortController()
     try {
       results[i] = await run(u)
-      u.over = true
-      onDesk()
       addRecent(results[i])
       u.row.remove()
     } catch (e) {
@@ -308,7 +275,7 @@ async function start(sources) {
       const again = iconButton('retry', `Try ${u.name} again`, async () => {
         again.remove(); u.track.classList.remove('stuck'); u.quiet = false; busy++
         await attempt(u, i); busy--; refreshUsage()
-        if (results[i] && ups.length === 1) { showTicket(results[i]); copyQuietly(results[i].url) }
+        if (results[i] && ups.length === 1) copyText(results[i].url, 'Uploaded, link copied')
       })
       u.actions.prepend(again)
     }
@@ -319,22 +286,19 @@ async function start(sources) {
   busy--
   refreshUsage()
   const done = results.filter(Boolean)
-  if (batch === ups) { batch = []; if (done.length) await Promise.race([desk?.fly(), new Promise((r) => setTimeout(r, 2600))]); else desk?.open() }
-  if (done.length === 1 && ups.length === 1) { showTicket(done[0]); copyQuietly(done[0].url); return }
+  if (done.length === 1 && ups.length === 1) { copyText(done[0].url, 'Uploaded, link copied'); return }
   if (done.length > 1) {
     // Several files dropped together also get one link for all of them.
     try {
       const c = await api('/api/collection', headers(), { ids: done.map((d) => d.id) })
-      const all = { kind: 'doc', id: c.id, url: c.url, filename: `${c.count} files`, count: c.count, size: done.reduce((n, d) => n + d.size, 0), contentType: 'application/json', uploadedAt: c.uploadedAt, expiresAt: c.expiresAt }
-      addRecent(all)
-      showTicket(all)
-      copyQuietly(c.url)
+      addRecent({ kind: 'doc', id: c.id, url: c.url, filename: `${c.count} files`, count: c.count, size: done.reduce((n, d) => n + d.size, 0), contentType: 'application/json', uploadedAt: c.uploadedAt, expiresAt: c.expiresAt })
+      copyText(c.url, `One link for ${c.count} files copied`)
     } catch { toast(`${done.length} files uploaded`) }
   }
 }
 
 // ---- ways in
-for (const way of ['pick', 'scene']) $(way).addEventListener('click', () => $('file-input').click())
+$('pick').addEventListener('click', () => $('file-input').click())
 $('pick-folder').addEventListener('click', () => $('folder-input').click())
 if (!('webkitdirectory' in HTMLInputElement.prototype) || matchMedia('(pointer: coarse)').matches) $('pick-folder').hidden = true
 $('file-input').addEventListener('change', (e) => { const files = [...e.target.files]; e.target.value = ''; start(files) })
@@ -350,14 +314,13 @@ $('folder-input').addEventListener('change', async (e) => {
 let depth = 0
 const catcher = $('catch')
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].some((t) => t === 'Files' || t === 'text/plain')
-addEventListener('dragenter', (e) => { if (hasFiles(e)) { depth++; catcher.classList.add('on'); desk?.near(true) } })
-addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; catcher.classList.remove('on'); desk?.near(false) } })
+addEventListener('dragenter', (e) => { if (hasFiles(e)) { depth++; catcher.classList.add('on') } })
+addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; catcher.classList.remove('on') } })
 addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } })
 addEventListener('drop', (e) => {
   e.preventDefault()
   depth = 0
   catcher.classList.remove('on')
-  desk?.near(false)
   const dt = e.dataTransfer
   // Entries must be taken now; the list is dead once this handler returns.
   const entries = [...(dt.items || [])].map((it) => (it.kind === 'file' ? it.webkitGetAsEntry?.() : null)).filter(Boolean)
