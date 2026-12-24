@@ -67,6 +67,7 @@ const appCsp = (origin: string) => [
   `style-src '${PAGE_CSS_HASH}' '${APP_CSS_HASH}'`,
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
+  "font-src 'self'",
   "connect-src 'self'",
   "worker-src 'self'",
   "manifest-src 'self'",

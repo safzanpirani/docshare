@@ -49,8 +49,11 @@ const result = await build({
   define: { PDF_FILES: JSON.stringify(`/_a/pdf-${pdfVersion}/`) },
   plugins: [urlImports],
 })
+const fontBytes = readFileSync(join(root, 'client/font/bricolage.woff2'))
+const font = `bricolage-${createHash('sha256').update(fontBytes).digest('hex').slice(0, 8)}.woff2`
 // Fonts and character maps for PDFs that do not embed their own.
 const files = new Map(result.outputFiles.map((f) => [f.path.slice(out.length + 1), f.contents]))
+files.set(font, fontBytes)
 for (const dir of ['cmaps', 'standard_fonts', 'wasm']) {
   for (const name of readdirSync(join(pdfRoot, dir))) {
     if (!/quickjs|_nowasm/.test(name)) files.set(`pdf-${pdfVersion}/${dir}/${name}`, readFileSync(join(pdfRoot, dir, name)))
@@ -93,7 +96,7 @@ const preload = {
   markdown: needs('view/text.js', 'view/markdown.js'), csv: needs('view/text.js', 'view/table.js'), json: needs('view/text.js', 'view/json.js'), diff: needs('view/text.js', 'view/diff.js'),
 }
 async function css(name) {
-  const { code } = await transform(readFileSync(join(root, 'client', name), 'utf8'), { loader: 'css', minify: true, target: ['chrome109', 'safari16.4'] })
+  const { code } = await transform(readFileSync(join(root, 'client', name), 'utf8').replace('url(FONT)', `url(/_a/${font})`), { loader: 'css', minify: true, target: ['chrome109', 'safari16.4'] })
   const text = code.trim()
   return { text, hash: `sha256-${createHash('sha256').update(text).digest('base64')}` }
 }
