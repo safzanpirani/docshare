@@ -98,9 +98,8 @@ function head(site: Site, title: string, script: string, extra = '', preload: st
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151618">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0a10">
 <title>${htmlEscape(title)}</title>
 <link rel="icon" href="/icon-192.png">
 ${extra}<style>${PAGE_CSS}</style>

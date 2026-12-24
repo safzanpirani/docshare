@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { Context, MiddlewareHandler } from 'hono'
 import { cors } from 'hono/cors'
 import indexHtml from '../public/index.html'
+import { ASSETS } from './generated'
 import llmsTxt from '../public/llms.txt'
 import ogPng from '../public/og.png'
 import ogSvg from '../public/og.svg'
@@ -9,12 +10,10 @@ import icon192 from '../public/icon-192.png'
 import icon512 from '../public/icon-512.png'
 import { readConfig } from './config'
 import { COLLECTION_TYPE, docUrl, type Bindings, type DocMeta } from './env'
-import { APP_CSS, APP_CSS_HASH, ASSETS, PAGE_CSS, PAGE_CSS_HASH } from './generated'
 import { durableCounters, pruneCounters, type CounterStore } from './ledger'
 import {
   DEFAULT_DOC_CONTENT_TYPE,
   clientIp,
-  htmlEscape,
   isForbiddenCrossOrigin,
   nonNegative,
   sanitizeFilename,
@@ -30,7 +29,6 @@ import {
   imageKey,
   parseImageKey,
 } from './image'
-import { scriptFolder } from './page'
 import { runOcr } from './ocr'
 import { OWNER_TOKEN_HEADER, ownerTagFrom, ownsItem } from './owner'
 import { copyR2Object, presignPutUrl } from './presign'
@@ -59,16 +57,17 @@ const SIMPLE_UPLOAD_MAX = 100 * 1024 * 1024
 // a home line, which is what one retry costs, and keeps 5 GB under 300 parts.
 const PART_BYTES = 16 * 1024 * 1024
 
-// The upload page runs its own script folder and nothing else. WASM is the WebP
-// encoder, which only Safari needs.
-const appCsp = (origin: string) => [
+// The upload page brings its styles along; its script comes from the built files. The player for videos in the list
+// comes from esm.sh, the colours for code from cdnjs.
+const APP_CSP = [
   "default-src 'none'",
-  `script-src ${scriptFolder(origin)} 'wasm-unsafe-eval'`,
-  `style-src '${PAGE_CSS_HASH}' '${APP_CSS_HASH}'`,
+  "script-src 'self' 'wasm-unsafe-eval' https://esm.sh https://cdnjs.cloudflare.com",
+  "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
-  "connect-src 'self'",
-  "worker-src 'self'",
+  "font-src 'self' data:",
+  "connect-src 'self' https://esm.sh https://*.r2.cloudflarestorage.com",
+  "worker-src 'self' blob:",
   "manifest-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -157,21 +156,12 @@ function wantsMakeRoom(c: Context<{ Bindings: Bindings }>, bodyFlag?: unknown): 
   return bodyFlag === true || c.req.header('x-make-room') === '1'
 }
 
-function homeHtml(env: Bindings): string {
-  const site = siteOf(env)
-  const fill: Record<string, string> = {
-    site: htmlEscape(site.name), origin: htmlEscape(site.origin), css: PAGE_CSS, appcss: APP_CSS, js: ASSETS['app.js'],
-    hours: String(readConfig(env).ttlHours),
-  }
-  return indexHtml.replace(/\{\{(\w+)\}\}/g, (_, key: string) => fill[key] ?? '')
-}
-
 app.get('/', (c) => {
-  c.header('cache-control', 'public, max-age=300')
-  c.header('content-security-policy', appCsp(c.env.PUBLIC_ORIGIN))
+  c.header('cache-control', 'no-cache')
+  c.header('content-security-policy', APP_CSP)
   c.header('x-content-type-options', 'nosniff')
   c.header('referrer-policy', 'no-referrer')
-  return c.html(homeHtml(c.env))
+  return c.html(indexHtml.replace('{{js}}', ASSETS['app.js']))
 })
 
 // llms.txt — see https://llmstxt.org/ — gives LLMs/agents a curated overview

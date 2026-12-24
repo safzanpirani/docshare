@@ -98,12 +98,9 @@ async function css(name) {
   return { text, hash: `sha256-${createHash('sha256').update(text).digest('base64')}` }
 }
 const page = await css('page.css')
-const app = await css('app.css')
 put(join(root, 'src/generated.ts'), `// Written by scripts/build.mjs. Do not edit, not in git.
 export const ASSETS = ${JSON.stringify(assets, null, 2)} 
 export const PRELOAD: Record<string, string[]> = ${JSON.stringify(preload)}
 export const PAGE_CSS = ${JSON.stringify(page.text)}
 export const PAGE_CSS_HASH = ${JSON.stringify(page.hash)}
-export const APP_CSS = ${JSON.stringify(app.text)}
-export const APP_CSS_HASH = ${JSON.stringify(app.hash)}
 `)

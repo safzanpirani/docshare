@@ -1,60 +1,388 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151618">
-<title>{{site}}</title>
-<meta name="description" content="Share a file with a link that works for {{hours}} hours.">
-<meta property="og:title" content="{{site}}">
-<meta property="og:description" content="Share a file with a link that works for {{hours}} hours.">
-<meta property="og:image" content="{{origin}}/og.png">
-<meta property="og:url" content="{{origin}}/">
-<meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="/icon-192.png">
-<link rel="apple-touch-icon" href="/icon-192.png">
-<link rel="manifest" href="/manifest.webmanifest">
-<style>{{css}}</style>
-<style>{{appcss}}</style>
-<script type="module" src="{{js}}"></script>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>docshare · share files, images & video with coding agents</title>
+<meta name="description" content="Paste, drop, or pick anything. Images become WebP; any other file (≤400MB) gets a short download URL with inline preview for video/audio. Auto-deletes in 24h." />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#a78bfa" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icon-192.png" />
+<link rel="icon" type="image/png" href="/icon-192.png" />
+
+<!-- Open Graph / Twitter card — controls the preview Discord/Telegram/Slack
+     render when this URL is pasted into a chat. -->
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="docshare" />
+<meta property="og:title" content="docshare · share files, images & video with coding agents" />
+<meta property="og:description" content="Paste, drop, or pick anything (≤400 MB). Inline previews for video & audio. Short URL, auto-deletes in 24h." />
+<meta property="og:url" content="https://docs.safzan.dev/" />
+<meta property="og:image" content="https://docs.safzan.dev/og.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:type" content="image/png" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="docshare" />
+<meta name="twitter:description" content="Share files, images & video with coding agents. 24h auto-delete." />
+<meta name="twitter:image" content="https://docs.safzan.dev/og.png" />
+
+<!-- Themed video/audio player for uploaded media. ~30 KB gzipped, only the
+     custom elements; native <video>/<audio> still do the heavy lifting.
+     Pinned to an exact version so a published media-chrome update can't change
+     what executes on docs.safzan.dev without a deploy. -->
+<script type="module" src="https://esm.sh/media-chrome@4.19.0"></script>
+<style>
+  :root {
+    --bg: #0b0a10;
+    --bg-card: #14121c;
+    --bg-card-hover: #1b1827;
+    --border: #26222f;
+    --border-strong: #38324a;
+    --text: #e9e7f0;
+    --text-dim: #8d87a0;
+    --text-faint: #565070;
+    --accent: #a78bfa;
+    --accent-soft: rgba(167, 139, 250, 0.10);
+    --accent-fg: #160f2e;
+    --danger: #ef4444;
+    --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
+    --radius: 4px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(900px 400px at 90% -10%, rgba(167,139,250,0.07), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.5;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  code, .mono, .url, .kbd { font-family: var(--mono); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button { font-family: inherit; font-size: inherit; cursor: pointer; }
+  main { max-width: 680px; margin: 0 auto; padding: 48px 20px 80px; }
+  header { margin-bottom: 36px; display: flex; align-items: center; gap: 12px; }
+  .logo-mark {
+    width: 28px; height: 28px; border-radius: 6px;
+    background: var(--accent); color: var(--accent-fg);
+    display: grid; place-items: center;
+    font-family: var(--mono); font-weight: 700; font-size: 14px; letter-spacing: -0.04em;
+  }
+  .logo-text { display: flex; flex-direction: column; line-height: 1.2; }
+  .logo { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+  .tagline { color: var(--text-dim); font-size: 12px; }
+
+  /* drop zone */
+  .drop {
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 52px 24px; text-align: center; cursor: pointer;
+    transition: border-color .15s, background .15s, box-shadow .15s;
+    background: var(--bg-card); user-select: none; position: relative;
+  }
+  .drop:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
+  .drop.is-drag {
+    border-color: var(--accent); background: var(--accent-soft);
+    box-shadow: 0 0 0 4px rgba(167,139,250,0.10);
+  }
+  .drop.is-busy { opacity: .7; pointer-events: none; }
+  .drop-title { font-size: 15px; font-weight: 500; }
+  .drop-title .kbd {
+    display: inline-block; padding: 1px 6px; border: 1px solid var(--border-strong);
+    border-radius: 3px; font-size: 11px; color: var(--text); background: #221d33; margin: 0 2px;
+  }
+  .drop-sub { color: var(--text-dim); font-size: 12px; margin-top: 14px; font-family: var(--mono); }
+  .drop-hint { color: var(--text-dim); font-size: 12px; margin-top: 8px; }
+  /* Image output format toggle. Lives inside the drop zone, which is itself a
+     click-to-browse target — the handlers stopPropagation so picking a format
+     doesn't also open the file dialog. */
+  .format-seg {
+    display: inline-flex; align-items: center; gap: 6px; margin-top: 12px;
+    font-family: var(--mono); font-size: 11px;
+  }
+  .format-seg .format-label { color: var(--text-dim); margin-right: 2px; }
+  .format-seg button {
+    padding: 3px 10px; border: 1px solid var(--border-strong); background: #221d33;
+    color: var(--text-dim); border-radius: 4px; cursor: pointer; font: inherit;
+    transition: color .12s, background .12s, border-color .12s;
+  }
+  .format-seg button:hover { color: var(--text); }
+  .format-seg button.active { color: var(--accent); border-color: var(--accent); background: #2a2140; }
+  .drop-status { margin-top: 16px; color: var(--accent); font-size: 12px; min-height: 1em; font-family: var(--mono); }
+  .drop-status.error { color: var(--danger); }
+  .progress {
+    margin: 14px auto 0; max-width: 320px; height: 6px; border-radius: 99px;
+    background: #221d33; overflow: hidden; display: none;
+  }
+  .progress.show { display: block; }
+  .progress-bar { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+
+  /* recent */
+  /* usage bars */
+  .usage { display: grid; gap: 13px; margin: 22px 2px 0; }
+  .usage-row { display: flex; flex-direction: column; gap: 6px; }
+  .usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .usage-label { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); font-weight: 600; }
+  .usage-val { font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+  .usage-track { height: 5px; border-radius: 99px; background: #221d33; overflow: hidden; }
+  .usage-fill { height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width .3s ease; }
+  .usage-fill.near { background: var(--danger); }
+  .recent-head { display: flex; align-items: center; justify-content: space-between; margin: 40px 0 14px; padding: 0 2px; }
+  .recent-head .label {
+    font-size: 11px; letter-spacing: 0.18em; color: var(--text-dim); font-weight: 600;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .recent-head .label::before { content: ""; width: 6px; height: 6px; background: var(--accent); border-radius: 50%; }
+  .recent-head .count { font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
+  .recent { display: flex; flex-direction: column; gap: 10px; }
+  .item {
+    display: grid; grid-template-columns: 1fr 110px; gap: 16px; padding: 14px;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+    transition: border-color .15s, background .15s;
+  }
+  .item.media { display: flex; flex-direction: column; gap: 12px; }
+  .item:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
+  .thumb {
+    width: 110px; height: 110px; border-radius: 6px; overflow: hidden; background: #000;
+    display: grid; place-items: center; grid-column: 2; grid-row: 1;
+  }
+  /* media-chrome inline player — themed to match the purple palette. */
+  .media-preview { width: 100%; border-radius: 6px; overflow: hidden; background: #000; }
+  .media-preview.video { aspect-ratio: 16 / 9; }
+  .media-preview media-controller {
+    width: 100%; height: 100%; display: block;
+    --media-primary-color: var(--accent);
+    --media-secondary-color: rgba(167,139,250,0.18);
+    --media-text-color: var(--text);
+    --media-background-color: #000;
+    --media-control-bar-display: flex;
+    --media-control-background: rgba(11,10,16,0.78);
+    --media-control-hover-background: rgba(167,139,250,0.22);
+    --media-range-bar-color: var(--accent);
+    --media-range-track-background: rgba(255,255,255,0.18);
+  }
+  .media-preview video,
+  .media-preview audio { width: 100%; height: 100%; display: block; background: #000; }
+  .media-preview.audio { aspect-ratio: auto; height: 44px; background: transparent; }
+  .media-preview.audio media-controller { height: 44px; }
+  /* code/text preview */
+  .code-preview { width: 100%; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: #0c0a13; }
+  .code-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 10px; background: #14111d; border-bottom: 1px solid var(--border);
+  }
+  .code-lang { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
+  .code-copy { background: transparent; border: none; color: var(--text-dim); padding: 2px; display: grid; place-items: center; border-radius: 3px; }
+  .code-copy:hover:not([disabled]) { color: var(--accent); }
+  .code-copy[disabled] { opacity: .4; cursor: default; }
+  .code-body {
+    margin: 0; max-height: 360px; overflow: auto; padding: 12px 14px;
+    font-family: var(--mono); font-size: 12px; line-height: 1.55; tab-size: 2;
+    white-space: pre; color: var(--text);
+  }
+  .code-body code { font-family: inherit; white-space: pre; background: transparent; padding: 0; }
+  .code-trunc { padding: 7px 10px; font-family: var(--mono); font-size: 10.5px; color: var(--text-faint); border-top: 1px solid var(--border); background: #14111d; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb.doc { background: #1b1827; color: var(--text-dim); }
+  .thumb.doc .ext {
+    font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--accent);
+    text-transform: uppercase; letter-spacing: 0.02em; margin-top: 8px; word-break: break-all; padding: 0 6px;
+  }
+  .item-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; grid-column: 1; grid-row: 1; }
+  .fname { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .url-row {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+    background: #0f0d16; border: 1px solid var(--border); border-radius: 6px;
+  }
+  .url { flex: 1; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
+  .url-copy { background: transparent; border: none; color: var(--text-dim); padding: 2px; display: grid; place-items: center; border-radius: 3px; }
+  .url-copy:hover { color: var(--accent); }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .btn {
+    border: 1px solid var(--border-strong); background: transparent; color: var(--text);
+    padding: 6px 11px; border-radius: 5px; font-family: var(--mono); font-size: 11.5px;
+    display: inline-flex; align-items: center; gap: 6px; transition: background .12s, border-color .12s, color .12s;
+  }
+  .btn:hover { background: #201b30; border-color: #4a4264; color: var(--accent); }
+  .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 700; }
+  .btn.primary:hover { background: #b9a3fb; border-color: #b9a3fb; color: var(--accent-fg); }
+  .btn.danger { color: var(--text-dim); }
+  .btn.danger:hover { background: rgba(239,68,68,0.12); border-color: var(--danger); color: var(--danger); }
+  .btn[disabled] { opacity: .5; cursor: not-allowed; }
+  .btn .ico { width: 12px; height: 12px; }
+  .meta { color: var(--text-dim); font-size: 11px; margin-top: auto; font-family: var(--mono); }
+  .meta .exp { color: var(--text); }
+  .meta .sep { margin: 0 6px; color: var(--text-faint); }
+  .empty { color: var(--text-faint); font-size: 12px; text-align: center; padding: 24px 0; }
+
+  /* OCR modal */
+  .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.78); display: none; align-items: center; justify-content: center; z-index: 100; padding: 20px; }
+  .modal-back.open { display: flex; }
+  .modal {
+    background: var(--bg-card); border: 1px solid var(--border-strong); border-top: 2px solid var(--accent);
+    border-radius: 10px; width: 100%; max-width: 560px; max-height: 80vh; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  .modal-title { font-size: 11px; letter-spacing: 0.18em; font-weight: 600; color: var(--text); }
+  .modal-title .badge {
+    font-size: 10px; color: var(--accent); margin-left: 10px; padding: 2px 7px;
+    border: 1px solid var(--accent); border-radius: 3px; font-family: var(--mono); letter-spacing: 0; font-weight: 500;
+  }
+  .modal-body { padding: 14px 16px; overflow: auto; flex: 1; }
+  .modal-text { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12.5px; color: var(--text); line-height: 1.55; }
+  .modal-foot { padding: 12px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+  .icon-btn { background: transparent; border: none; color: var(--text-dim); padding: 4px; border-radius: 4px; display: grid; place-items: center; }
+  .icon-btn:hover { color: var(--accent); background: var(--bg-card-hover); }
+
+  /* confirm dialog (replaces the native confirm() popup) */
+  .confirm-modal { max-width: 420px; border-top-color: var(--danger); }
+  .confirm-modal.neutral { border-top-color: var(--accent); }
+  .confirm-body { padding: 18px 18px 6px; }
+  .confirm-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+  .confirm-msg { font-size: 13px; color: var(--text-dim); line-height: 1.5; word-break: break-word; }
+  .btn.danger-solid { background: var(--danger); color: #fff; border-color: var(--danger); font-weight: 600; }
+  .btn.danger-solid:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
+
+  /* image lightbox */
+  .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.9); display: none; align-items: center; justify-content: center; z-index: 150; padding: 24px; cursor: zoom-out; }
+  .lightbox.open { display: flex; }
+  .lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: 0 10px 50px rgba(0,0,0,.6); }
+  .thumb { cursor: zoom-in; }
+  .thumb.doc { cursor: default; }
+
+  footer { margin-top: 64px; text-align: center; color: var(--text-faint); font-size: 11px; font-family: var(--mono); }
+  footer a { color: var(--text-dim); }
+  footer a:hover { color: var(--accent); }
+
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: #201b30; border: 1px solid var(--accent); color: var(--text); padding: 8px 14px;
+    border-radius: 6px; font-family: var(--mono); font-size: 12px; opacity: 0; pointer-events: none;
+    transition: opacity .2s, transform .2s; z-index: 200;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* mobile */
+  @media (max-width: 560px) {
+    main { padding: 30px 14px 60px; }
+    header { margin-bottom: 26px; }
+    .drop { padding: 38px 16px; }
+    .drop-title { font-size: 13.5px; }
+    .drop-sub { font-size: 11px; }
+    .item { grid-template-columns: 1fr 78px; gap: 12px; padding: 12px; }
+    .thumb { width: 78px; height: 78px; }
+    .item-body { gap: 8px; }
+    .btn { padding: 6px 9px; font-size: 11px; }
+    .url { font-size: 11px; }
+    .usage-val { font-size: 10px; }
+    .usage-label { font-size: 10px; }
+    .code-body { font-size: 11px; max-height: 280px; }
+    .confirm-modal { max-width: 100%; }
+  }
+
+  [hidden] { display: none !important; }
+  .phone { display: none; }
+  @media (hover: none) { .phone { display: inline; } .desk { display: none; } }
+  .drop-do { display: flex; justify-content: center; gap: 8px; }
+  .drop-do .btn { margin-top: 12px; pointer-events: auto; }
+  .qr-modal { max-width: 320px; }
+  #qr-code { background: #fff; } #qr-code svg { display: block; width: 100%; }
+  #qr-url { padding: 14px 16px 0; font-size: 11.5px; color: var(--text-dim); }
+</style>
 </head>
-<body class="app">
+<body>
 <main>
-  <h1>{{site}}</h1>
-  <section class="drop" id="drop" aria-label="Upload">
-    <p class="lead"><span class="mouse">Drop files here, or paste them</span><span class="touch">Share a file or a picture</span></p>
-    <div class="pick">
-      <button class="btn primary" type="button" id="pick">Choose files</button>
-      <button class="btn" type="button" id="pick-folder">Choose a folder</button>
+  <header>
+    <div class="logo-mark">ds</div>
+    <div class="logo-text">
+      <div class="logo">docshare</div>
+      <div class="tagline">paste, drop, or pick anything · 24h auto-delete</div>
     </div>
-    <p class="limits" id="limits">Up to 400 MB each. Links work for {{hours}} hours.</p>
-  </section>
-  <input id="file-input" type="file" multiple hidden>
-  <input id="folder-input" type="file" webkitdirectory hidden>
+  </header>
 
-  <ul class="rows" id="active" aria-live="off"></ul>
+  <div id="drop" class="drop" tabindex="0" role="button" aria-label="Upload file or image">
+    <div class="drop-title">
+      <span class="desk"><span class="kbd">⌘V</span> / <span class="kbd">Ctrl+V</span> to paste · drag &amp; drop · or click to browse</span><span class="phone">tap to pick files</span>
+    </div>
+    <div class="drop-hint">folders upload as .zip · <a href="#" id="pick-folder">pick a folder</a></div>
+    <div class="drop-sub" id="drop-sub">images → WebP · any file ≤ 400 MB (5 GB unlocked) · 24h TTL · sent straight to storage</div>
+    <div class="format-seg" id="format-seg" role="group" aria-label="Image output format">
+      <span class="format-label">images →</span>
+      <button type="button" data-fmt="webp" class="active">WEBP</button>
+      <button type="button" data-fmt="png">PNG</button>
+    </div>
+    <div class="progress" id="progress"><div class="progress-bar" id="progress-bar"></div></div>
+    <div id="drop-status" class="drop-status" aria-live="polite"></div>
+    <div class="drop-do"><button type="button" class="btn" id="cancel" hidden>cancel</button><button type="button" class="btn" id="retry" hidden>try again</button></div>
+  </div>
+  <input id="file-input" type="file" multiple hidden />
+  <input id="folder-input" type="file" webkitdirectory hidden />
 
-  <section id="recent-box" hidden>
-    <div class="head"><h2>Your uploads</h2><button class="btn icon" type="button" id="sync" aria-label="Look for uploads from your other devices" title="Look for uploads from your other devices"></button></div>
-    <ul class="rows" id="recent"></ul>
-  </section>
+  <div id="usage" class="usage" hidden>
+    <div class="usage-row">
+      <div class="usage-head"><span class="usage-label">Your daily uploads</span><span class="usage-val" id="usage-daily-val"></span></div>
+      <div class="usage-track"><div class="usage-fill" id="usage-daily-fill"></div></div>
+    </div>
+    <div class="usage-row">
+      <div class="usage-head"><span class="usage-label">Shared storage</span><span class="usage-val" id="usage-storage-val"></span></div>
+      <div class="usage-track"><div class="usage-fill" id="usage-storage-fill"></div></div>
+    </div>
+  </div>
+
+  <div class="recent-head">
+    <div class="label">RECENT</div>
+    <div class="count"><a href="#" id="sync-server">sync from server</a> · <span id="recent-count">0 links</span></div>
+  </div>
+  <div id="recent" class="recent"></div>
+  <div id="recent-empty" class="empty">no uploads yet — paste or drop something above</div>
 
   <footer>
-    <details id="settings">
-      <summary>Settings and limits</summary>
-      <dl>
-        <dt>Pictures upload as</dt><dd id="format"></dd>
-        <dt>Today</dt><dd id="today">…</dd>
-        <dt>Storage, everyone</dt><dd id="storage">…</dd>
-        <dt>Owner key</dt><dd><form id="key-form"><input id="key" type="password" autocomplete="off" aria-label="Owner key" placeholder="Not set"><button class="btn" type="submit">Save</button></form></dd>
-      </dl>
-    </details>
-    <p>From a terminal: <code>curl -T file.pdf {{origin}}/upload/file.pdf</code></p>
-    <p><a href="/llms.txt">Instructions for agents and scripts</a></p>
+    docshare · 24h TTL · <a href="#" id="clear-recent">clear local history</a> · <a href="#" id="unlock-admin">unlock</a>
   </footer>
 </main>
-<div class="catch" id="catch" aria-hidden="true">Drop to upload</div>
+
+<div id="modal" class="modal-back" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="modal-title" id="modal-title">OCR<span class="badge" id="modal-badge"></span></div>
+      <button class="icon-btn" id="modal-close" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body"><pre class="modal-text" id="modal-text"></pre></div>
+    <div class="modal-foot"><button class="btn" id="modal-copy">copy text</button></div>
+  </div>
+</div>
+
+<div id="confirm" class="modal-back" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+  <div class="modal confirm-modal">
+    <div class="confirm-body">
+      <div class="confirm-title" id="confirm-title"></div>
+      <div class="confirm-msg" id="confirm-msg"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="confirm-cancel">Cancel</button>
+      <button class="btn danger-solid" id="confirm-ok">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div id="qr" class="modal-back" role="dialog" aria-modal="true" aria-label="QR code">
+  <div class="modal qr-modal">
+    <div id="qr-code"></div>
+    <div class="modal-text" id="qr-url"></div>
+    <div class="modal-foot"><button class="btn" id="qr-close">close</button></div>
+  </div>
+</div>
+
+<div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Image preview"><img id="lightbox-img" alt="" /></div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="{{js}}"></script>
 </body>
 </html>

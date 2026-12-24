@@ -1,25 +1,18 @@
 :root {
-  color-scheme: light dark;
-  --bg: #ffffff; --raised: #f4f5f6; --sunk: #ebecee; --line: #dddfe2; --ink: #17181a; --soft: #5d6168;
-  --accent: #1a5fd0; --on-accent: #ffffff; --accent-wash: #1a5fd014;
-  --add: #dff5e5; --del: #fde6e6; --add-ink: #14632f; --del-ink: #a32222; --warn-ink: #8a5a00;
-  --k: #8a2f9e; --s: #14632f; --n: #a3470a; --t: #1a5fd0; --c: #6b7078;
-  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* The same dark violet as the upload page. */
+  color-scheme: dark;
+  --bg: #0b0a10; --raised: #14121c; --sunk: #0c0a13; --line: #26222f; --ink: #e9e7f0; --soft: #8d87a0;
+  --accent: #a78bfa; --on-accent: #160f2e; --accent-wash: #a78bfa1a;
+  --add: #14301f; --del: #381a20; --add-ink: #8fdca4; --del-ink: #ff9b9b; --warn-ink: #e8c06a;
+  --k: #c9a6ff; --s: #9bd8a5; --n: #f0b182; --t: #8ab4ff; --c: #7d7691;
+  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --bar: 60px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #151618; --raised: #1e2023; --sunk: #0f1011; --line: #303338; --ink: #ecedee; --soft: #a0a4ab;
-    --accent: #8ab4ff; --on-accent: #0c1a33; --accent-wash: #8ab4ff1f;
-    --add: #17331f; --del: #3c1c1e; --add-ink: #8fdca4; --del-ink: #ffa6a6; --warn-ink: #e8c06a;
-    --k: #d7a1f0; --s: #9bd8a5; --n: #f0b182; --t: #8ab4ff; --c: #8b9098;
-  }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
-  background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+  background: radial-gradient(900px 400px at 90% -10%, #a78bfa12, transparent 60%), var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
 [hidden] { display: none !important; }
 a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -73,7 +66,7 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 .seg button[aria-pressed="true"] { color: var(--ink); }
 .seg i { position: absolute; top: 2px; bottom: 2px; left: 0; border-radius: 6px; background: var(--bg); box-shadow: 0 1px 2px #0002;
   transition: transform .22s cubic-bezier(.3,.7,.2,1), width .22s cubic-bezier(.3,.7,.2,1); }
-@media (prefers-color-scheme: dark) { .seg i { background: var(--line); } }
+.seg i { background: var(--line); }
 .find { display: flex; align-items: center; flex: 0 1 300px; min-width: 0; height: 34px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .find:focus-within { border-color: var(--accent); }
 .find input { flex: 1; min-width: 0; height: 100%; padding: 0 0 0 11px; border: 0; outline: 0; background: none; color: inherit; font: 14px var(--sans); }
@@ -146,9 +139,7 @@ video[width] { width: 100%; object-fit: contain; }
 .a1 { font-weight: 700; } .a2 { opacity: .65; } .a3 { font-style: italic; } .a4 { text-decoration: underline; } .a7 { background: var(--ink); color: var(--bg); } .a9 { text-decoration: line-through; }
 .f0 { color: #6b7078; } .f1 { color: #c62f2f; } .f2 { color: #1d7a3c; } .f3 { color: #8f6400; } .f4 { color: #1a5fd0; } .f5 { color: #a1309a; } .f6 { color: #0b7285; } .f7 { color: var(--ink); }
 .b1 { background: #c62f2f33; } .b2 { background: #1d7a3c33; } .b3 { background: #b8860044; } .b4 { background: #1a5fd033; } .b5 { background: #a1309a33; } .b6 { background: #0b728533; } .b0, .b7 { background: var(--sunk); }
-@media (prefers-color-scheme: dark) {
-  .f0 { color: #8b9098; } .f1 { color: #ff8585; } .f2 { color: #7fd394; } .f3 { color: #e8c06a; } .f4 { color: #8ab4ff; } .f5 { color: #e59be0; } .f6 { color: #74cfe0; }
-}
+.f0 { color: #8b9098; } .f1 { color: #ff8585; } .f2 { color: #7fd394; } .f3 { color: #e8c06a; } .f4 { color: #8ab4ff; } .f5 { color: #e59be0; } .f6 { color: #74cfe0; }
 
 /* markdown */
 .md { width: min(760px, 100% - 32px); margin: 0 auto; padding: 28px 0 80px; font-size: 16px; line-height: 1.65; overflow-wrap: break-word; }
