@@ -103,7 +103,7 @@ async function serveDoc(c: C) {
   const headers = c.req.raw.headers
   const raw = c.req.query('raw') != null
   const dl = c.req.query('dl') != null
-  const preview = c.req.query('preview') != null
+  const preview = !raw && !dl && c.req.query('preview') != null
   const range = parseSingleRange(c.req.header('range') ?? '') as R2GetOptions['range'] | undefined
   const bytesOnly = raw || dl || preview
 
@@ -160,7 +160,11 @@ async function serveDoc(c: C) {
   if (preview && kind === 'html') {
     // Only as the frame inside its page: opened as a tab it would pass for a
     // page of this site.
-    if (headers.get('sec-fetch-dest') === 'document') { drop(doc); return c.redirect(path, 302) }
+    if (headers.get('sec-fetch-dest') !== 'iframe') {
+      drop(doc)
+      c.header('cache-control', 'no-store')
+      return c.redirect(path, 302)
+    }
     const got = await doc!
     if ('unsatisfiable' in got || !got.obj) return goneResponse(c, id)
     const { readable, writable } = new TransformStream()
@@ -175,7 +179,7 @@ async function serveDoc(c: C) {
       headers: {
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': previewCsp(origin),
-        'cache-control': 'private, max-age=300',
+        'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       },
@@ -207,7 +211,7 @@ function bytesResponse(
   const headers = new Headers({
     'content-type': o.contentType,
     'x-content-type-options': 'nosniff',
-    'cache-control': 'public, max-age=300, immutable',
+    'cache-control': 'private, no-cache',
     'access-control-allow-origin': '*', // any tool may fetch the raw bytes
     'content-security-policy': rawCsp(origin, o.contentType),
     'accept-ranges': 'bytes',
@@ -248,7 +252,7 @@ async function serveImage(c: C) {
   const contentType = contentTypeFor(parsed.format)
   if ('obj' in got) {
     if (!got.obj) return goneResponse(c, parsed.id)
-    const uploadedAt = Number(got.obj.customMetadata?.uploadedAt) || 0
+    const uploadedAt = Number(got.obj.customMetadata?.uploadedAt) || got.obj.uploaded.getTime()
     const expiresAt = uploadedAt ? uploadedAt + ttlMs : 0
     if (expiresAt && expiresAt <= Date.now()) {
       drop(Promise.resolve(got))
@@ -273,6 +277,8 @@ async function serveImage(c: C) {
 async function servePoster(c: C) {
   const id = (c.req.param('file') ?? '').replace(/\.jpg$/, '')
   if (!isValidId(id)) return c.notFound()
+  const meta = await (await c.env.BUCKET.get(`meta/${id}.json`))?.json<DocMeta>()
+  if (!meta?.finalized || !meta.poster || nonNegative(meta.expiresAt) <= Date.now()) return c.notFound()
   const obj = await c.env.BUCKET.get(`poster/${id}.jpg`)
   if (!obj) return c.notFound()
   return bytesResponse(c.env.PUBLIC_ORIGIN, { obj }, { contentType: 'image/jpeg', ranged: false, size: obj.size })
@@ -285,17 +291,19 @@ type Manifest = { files: Array<{ id: string; filename: string; size: number; con
 async function serveCollection(c: C) {
   const id = c.req.param('id') ?? ''
   if (!isValidId(id)) return goneResponse(c, id, { why: 'bad_id' })
-  const [metaObj, doc] = await Promise.all([c.env.BUCKET.get(`meta/${id}.json`), c.env.BUCKET.get(`doc/${id}`)])
-  if (!metaObj || !doc) return goneResponse(c, id)
+  const metaObj = await c.env.BUCKET.get(`meta/${id}.json`)
+  if (!metaObj) return goneResponse(c, id)
   const meta = await metaObj.json<DocMeta>()
   const expiresAt = nonNegative(meta.expiresAt)
   if (!meta.collection) return c.redirect(docUrl('', id, sanitizeFilename(meta.filename || id)), 302)
   if (expiresAt && expiresAt <= Date.now()) {
     return goneResponse(c, id, { why: 'expired', at: expiresAt, uploadedAt: nonNegative(meta.uploadedAt) })
   }
+  const doc = await c.env.BUCKET.get(`doc/${id}`)
+  if (!doc) return goneResponse(c, id)
   const manifest = await doc.json<Manifest>()
-  if (!wantsHtml(c.req.raw.headers)) {
-    c.header('cache-control', 'public, max-age=300')
+  if (c.req.query('raw') != null || !wantsHtml(c.req.raw.headers)) {
+    c.header('cache-control', 'private, no-cache')
     c.header('vary', PAGE_VARY)
     c.header('access-control-allow-origin', '*')
     return c.json({ ...manifest, expiresAt })

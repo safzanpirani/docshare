@@ -35,6 +35,12 @@ describe('sanitizeFilename', () => {
     expect(sanitizeFilename('a'.repeat(500))).toHaveLength(200)
   })
 
+  it('keeps share URLs valid for dot segments and a unicode character across the limit', () => {
+    expect(['.', '..'].map(sanitizeFilename)).toEqual(['file', 'file'])
+    const name = sanitizeFilename('a'.repeat(199) + '\u{10400}')
+    expect(encodeURIComponent(name)).toBe('a'.repeat(199) + '%EF%BF%BD')
+  })
+
   it('keeps unicode names intact', () => {
     expect(sanitizeFilename('résumé — final.pdf')).toBe('résumé — final.pdf')
   })

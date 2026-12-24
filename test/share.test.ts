@@ -91,6 +91,8 @@ describe('who gets the page and who gets the file', () => {
     const page = await call(url, { headers: TAB })
     const bytes = await call(url, { headers: CURL })
     expect(page.headers.get('cache-control')).toContain('private')
+    expect(bytes.headers.get('cache-control')).toContain('private')
+    expect(bytes.headers.get('cache-control')).toContain('no-cache')
     for (const res of [page, bytes]) {
       expect(res.headers.get('vary')).toContain('Accept')
       expect(res.headers.get('vary')).toContain('Sec-Fetch-Dest')
@@ -151,6 +153,14 @@ describe('uploaded bytes stay inert', () => {
       }
     })
 
+  it('does not treat a raw request or an unknown destination as a preview frame', async () => {
+    const { url } = await put('page.html', '<p>report</p>', 'text/html')
+    expect((await call(`${url}?preview=1`, { headers: OLD_TAB })).status).toBe(302)
+    const file = await call(`${url}?preview=1&raw=1`, { headers: { 'sec-fetch-dest': 'iframe' } })
+    expect(file.headers.get('content-type')).toContain('text/plain')
+    expect(await file.text()).toBe('<p>report</p>')
+  })
+
   it('previews HTML only inside its page and only from an origin of its own', async () => {
     const { url } = await put('page.html', '<script>1</script>', 'text/html')
     const page = await (await call(url, { headers: TAB })).text()
@@ -210,6 +220,16 @@ describe('text inside the page', () => {
 })
 
 describe('links that ended', () => {
+  it('does not return cached OCR after the source image has expired or disappeared', async () => {
+    env.GEMINI_API_KEY = 'test'
+    await bucket().put('img/abcd1234.webp', 'image')
+    await bucket().put('img/abcd1234.ocr.json', '{"text":"private"}')
+    vi.setSystemTime(Date.now() + 25 * HOUR)
+    expect((await json('/api/ocr/abcd1234', {})).status).toBe(410)
+    await bucket().delete('img/abcd1234.webp')
+    expect((await json('/api/ocr/abcd1234', {})).status).toBe(404)
+  })
+
   it('says when a file expired, also after R2 dropped it', async () => {
     const { id, url } = await put('a.txt', 'x')
     vi.setSystemTime(Date.now() + 25 * HOUR)
@@ -255,6 +275,16 @@ describe('upload in parts', () => {
   const part = (id: string, uploadId: string, n: number, bytes: Uint8Array) =>
     call(`/api/doc/part/${id}/${n}`, { method: 'PUT', body: bytes as BodyInit, headers: { 'x-upload-id': uploadId, 'content-length': String(bytes.length) } })
 
+  it('bounds upload control data before parsing or creating anything', async () => {
+    expect((await json('/api/doc/multipart', { size: 1.5 })).status).toBe(400)
+    expect((await json('/api/doc/multipart', { size: 1, contentType: 'x'.repeat(257) })).status).toBe(400)
+    expect((await json('/api/doc/multipart', { size: 1, filename: 'x'.repeat(256 * 1024) })).status).toBe(413)
+    // The longest list a 5 GB upload sends gets past the limit, to a real answer.
+    const parts = Array.from({ length: 299 }, (_, i) => ({ partNumber: i + 1, etag: 'x'.repeat(500) }))
+    expect((await json('/api/doc/finalize', { id: 'A'.repeat(16), parts })).status).toBe(404)
+    expect(bucket().open.size).toBe(0)
+  })
+
   it('joins the parts, charges once, and survives a repeated finalize', async () => {
     const up = await begin()
     expect([up.partSize, up.parts]).toEqual([PART, 2])
@@ -268,6 +298,7 @@ describe('upload in parts', () => {
     }
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1])
     expect((await call(`/api/doc/poster/${up.id}`, { method: 'PUT', body: jpeg, headers: { 'x-upload-id': up.uploadId, 'content-length': '5' } })).status).toBe(200)
+    expect((await call(`/p/${up.id}.jpg`)).status).toBe(404)
     const body = { id: up.id, parts: [etags[2], etags[1]], media: { width: 1920, height: 1080, duration: 3 } }
     for (let i = 0; i < 2; i++) expect(await (await json('/api/doc/finalize', body)).json()).toMatchObject({ size, finalized: true })
     const usage = await (await call('/api/usage')).json() as { daily: { count: number; bytes: number }; storage: { used: number } }
@@ -276,6 +307,9 @@ describe('upload in parts', () => {
     expect(page).toContain(`poster="/p/${up.id}.jpg"`)
     expect(page).toContain('width="1920" height="1080"')
     expect(page).toContain(`<meta property="og:image" content="https://docs.example/p/${up.id}.jpg">`)
+    expect((await call(`/p/${up.id}.jpg`)).status).toBe(200)
+    vi.setSystemTime(Date.now() + 25 * HOUR)
+    expect((await call(`/p/${up.id}.jpg`)).status).toBe(404)
     await json('/api/delete', { id: up.id })
     expect([...bucket().store.keys()]).toEqual([])
   })
@@ -288,6 +322,15 @@ describe('upload in parts', () => {
     expect((await json('/api/doc/finalize', { id: up.id, parts: [{ partNumber: 1, etag: 'etag-1' }] })).status).toBe(400)
   })
 
+  it('rejects expired parts and posters before writing either', async () => {
+    const up = await begin()
+    vi.setSystemTime(Date.now() + 25 * HOUR)
+    expect((await part(up.id, up.uploadId, 2, file.subarray(PART))).status).toBe(410)
+    const res = await call(`/api/doc/poster/${up.id}`, { method: 'PUT', body: new Uint8Array([255, 216, 255]), headers: { 'x-upload-id': up.uploadId } })
+    expect(res.status).toBe(410)
+    expect(bucket().open.get(up.uploadId)?.parts.size).toBe(0)
+  })
+
   it('never shows the upload secret', async () => {
     const up = await begin()
     expect(await (await call(`/api/info/${up.id}`)).text()).not.toContain(up.uploadId)
@@ -295,6 +338,23 @@ describe('upload in parts', () => {
 })
 
 describe('one link for several files', () => {
+  it('counts the manifest against storage and refuses expired members', async () => {
+    const a = await put('a.log', 'x')
+    vi.setSystemTime(Date.now() + HOUR)
+    const b = await put('b.log', 'y')
+    const ids = [a.id, b.id]
+    env.MAX_TOTAL_BYTES = '2'
+    expect((await json('/api/collection', { ids })).status).toBe(507)
+    expect(bucket().store.size).toBe(4)
+    env.MAX_TOTAL_BYTES = '10000'
+    const c = await (await json('/api/collection', { ids })).json() as { id: string; url: string }
+    expect(await (await call(`${c.url}?raw=1`, { headers: TAB })).json()).toMatchObject({ files: [{ id: a.id }, { id: b.id }] })
+    vi.setSystemTime(Date.now() + 23 * HOUR)
+    expect((await call(c.url)).status).toBe(410)
+    expect(await (await call(`/api/info/${c.id}`)).text()).not.toContain(b.id)
+    expect((await json('/api/collection', { ids })).status).toBe(404)
+  })
+
   it('lists the files to people and programs, and costs no daily upload', async () => {
     const a = await put('a.png', 'x', 'image/png'), b = await put('b.log', 'y')
     const c = await (await json('/api/collection', { ids: [a.id, b.id] })).json() as { url: string }

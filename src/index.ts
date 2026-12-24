@@ -440,14 +440,17 @@ app.post('/api/ocr/:id', async (c) => {
   const { success } = await c.env.OCR_LIMITER.limit({ key: ip })
   if (!success) return rateLimitedJson(c)
 
+  const found = await findImage(c.env.BUCKET, id)
+  if (!found) return c.json({ error: 'not_found' }, 404)
+  const uploadedAt = Number(found.head.customMetadata?.uploadedAt) || found.head.uploaded.getTime()
+  if (uploadedAt + readConfig(c.env).ttlMs <= Date.now()) return c.json({ error: 'expired' }, 410)
+
   const cached = await c.env.BUCKET.get(`img/${id}.ocr.json`)
   if (cached) {
     const data = await cached.json<{ text: string; ranAt: number; model: string }>()
     return c.json({ ...data, cached: true })
   }
 
-  const found = await findImage(c.env.BUCKET, id)
-  if (!found) return c.json({ error: 'not_found' }, 404)
   const image = await c.env.BUCKET.get(found.key)
   if (!image) return c.json({ error: 'not_found' }, 404)
   const bytes = await image.arrayBuffer()
@@ -503,6 +506,7 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
   const filename = sanitizeFilename(String(body.filename ?? 'file'))
   const size = Number(body.size ?? 0)
   const contentType = String(body.contentType ?? 'application/octet-stream')
+  if (contentType.length > 256) return c.json({ error: 'bad_content_type' }, 400)
 
   // Explicit owner-only override; retain R2 single-PUT and global storage limits.
   const force = body.force === true
@@ -510,7 +514,7 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
     return c.json({ error: 'admin_required', hint: '--force requires a valid admin key.' }, 403)
   }
   const maxDoc = force ? 5_000_000_000 : isAdmin(c) ? cfg.maxAdminDocBytes : cfg.maxDocBytes
-  if (!Number.isFinite(size) || size <= 0) {
+  if (!Number.isSafeInteger(size) || size <= 0) {
     return c.json({ error: 'bad_size', hint: 'Send the exact file size in bytes as a positive number.' }, 400)
   }
   if (size > maxDoc) {
@@ -597,6 +601,7 @@ app.put('/api/doc/part/:id/:n', async (c) => {
   if (!meta || meta.finalized || meta.uploadId !== uploadId) {
     return c.json({ error: 'not_found', hint: 'This upload is finished or was never started. Start again.' }, 404)
   }
+  if (nonNegative(meta.expiresAt) <= Date.now()) return c.json({ error: 'expired' }, 410)
   const parts = nonNegative(meta.parts)
   if (!Number.isInteger(n) || n < 1 || n > parts) return c.json({ error: 'bad_part', parts }, 400)
   const expected = n < parts ? PART_BYTES : nonNegative(meta.size) - PART_BYTES * (parts - 1)
@@ -619,6 +624,7 @@ app.put('/api/doc/poster/:id', async (c) => {
   if (!meta || meta.finalized || !meta.uploadId || meta.uploadId !== c.req.header('x-upload-id')) {
     return c.json({ error: 'not_found' }, 404)
   }
+  if (nonNegative(meta.expiresAt) <= Date.now()) return c.json({ error: 'expired' }, 410)
   const bytes = new Uint8Array(await c.req.arrayBuffer())
   if (bytes.byteLength > POSTER_MAX) return c.json({ error: 'too_large', max: POSTER_MAX }, 413)
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return c.json({ error: 'unsupported_format', supported: ['jpeg'] }, 415)
@@ -734,10 +740,13 @@ async function finalizeParts(
 ) {
   const cfg = readConfig(c.env)
   const size = nonNegative(meta.size)
-  const parts = (Array.isArray(body.parts) ? body.parts : [])
+  if (!Array.isArray(body.parts) || body.parts.length !== meta.parts) {
+    return c.json({ error: 'missing_parts', parts: meta.parts, hint: 'Send every part as {"partNumber", "etag"}.' }, 400)
+  }
+  const parts = body.parts
     .map((p) => ({ partNumber: Number(p?.partNumber), etag: String(p?.etag ?? '') }))
     .sort((a, b) => a.partNumber - b.partNumber)
-  if (parts.length !== meta.parts || parts.some((p, i) => p.partNumber !== i + 1 || !p.etag)) {
+  if (parts.some((p, i) => p.partNumber !== i + 1 || !p.etag)) {
     return c.json({ error: 'missing_parts', parts: meta.parts, hint: 'Send every part as {"partNumber", "etag"}.' }, 400)
   }
   const upload = c.env.BUCKET.resumeMultipartUpload(`doc/${id}`, meta.uploadId!)
@@ -782,7 +791,7 @@ app.post('/api/collection', async (c) => {
   const { success } = await c.env.UPLOAD_LIMITER.limit({ key: clientIp(c.req.raw) })
   if (!success) return rateLimitedJson(c)
   const body = await c.req.json<{ ids?: unknown }>().catch(() => ({ ids: undefined }))
-  const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map(String) : [])]
+  const ids = [...new Set(Array.isArray(body?.ids) ? body.ids.map(String) : [])]
   if (ids.length < 2 || ids.length > COLLECTION_MAX || !ids.every(isValidId)) {
     return c.json({ error: 'bad_ids', hint: `Send {"ids": [...]} with 2 to ${COLLECTION_MAX} upload ids.` }, 400)
   }
@@ -800,10 +809,11 @@ app.post('/api/collection', async (c) => {
     const image = await findImage(c.env.BUCKET, id)
     if (!image) return undefined
     const url = `${origin}/i/${id}.${image.format}`
-    const at = Number(image.head.customMetadata?.uploadedAt) || Date.now()
+    const at = Number(image.head.customMetadata?.uploadedAt) || image.head.uploaded.getTime()
     return { id, filename: `${id}.${image.format}`, size: image.head.size, contentType: contentTypeFor(image.format), url, rawUrl: `${url}?raw=1`, expiresAt: at + cfg.ttlMs }
   }))
-  const missing = ids.filter((_, i) => !files[i])
+  const now = Date.now()
+  const missing = ids.filter((_, i) => !files[i] || (files[i].expiresAt > 0 && files[i].expiresAt <= now))
   if (missing.length) return c.json({ error: 'not_found', missing, hint: 'These ids are not finished uploads.' }, 404)
 
   const id = generateId(16)
@@ -812,6 +822,9 @@ app.post('/api/collection', async (c) => {
   const expiresAt = ends.length ? Math.min(...ends) : 0
   const manifest = JSON.stringify({ files })
   const size = new TextEncoder().encode(manifest).byteLength
+  if (!(await withinStorageCap(c.env.QUOTA, size, cfg.maxTotalBytes))) {
+    return c.json(await storageFullBody(c.env.QUOTA, cfg.maxTotalBytes), 507)
+  }
   await c.env.BUCKET.put(`doc/${id}`, manifest, { httpMetadata: { contentType: COLLECTION_TYPE } })
   await c.env.BUCKET.put(`meta/${id}.json`, JSON.stringify({
     filename: `${ids.length} files`, contentType: COLLECTION_TYPE, size, chargedSize: 0, uploadedAt, expiresAt,
@@ -1093,6 +1106,7 @@ app.post('/api/make-room', async (c) => {
 
 // Metadata for either an image (id) or a doc (id).
 app.get('/api/info/:id', async (c) => {
+  c.header('cache-control', 'no-store')
   const id = c.req.param('id')
   if (!isValidId(id)) return c.json({ error: 'bad_id' }, 400)
 
@@ -1121,6 +1135,8 @@ app.get('/api/info/:id', async (c) => {
     delete meta.uploaderTag
     delete meta.ownerTag
     delete meta.uploadId
+    // A collection's ids are live share links, even after the first one expires.
+    if (meta.collection && nonNegative(meta.expiresAt) <= Date.now()) meta.collection = []
     return c.json({ id, kind: 'doc', ...meta })
   }
 
@@ -1262,9 +1278,25 @@ export default {
     if (req.method === 'PUT' && path.startsWith('/api/doc/part/')) return app.fetch(req, env, ctx)
     if ((req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') || path === '/api/usage' || path === '/api/mine') {
       // Receive the body before joining the ledger queue: one slow client must not stall
-      // every other upload, finalize, delete and usage request. Oversized declared bodies
-      // go through unread so their route rejects them without buffering.
-      if (req.body && Number(req.headers.get('content-length') ?? '0') <= SIMPLE_UPLOAD_MAX) {
+      // every other upload, finalize, delete and usage request. Bound control requests
+      // before decoding JSON, including requests without a Content-Length.
+      if (req.body && path.startsWith('/api/') && path !== '/api/upload') {
+        // Finalizing 5 GB lists 299 parts, and R2's part etags can be long.
+        const max = path.startsWith('/api/doc/poster/') ? POSTER_MAX : 256 * 1024
+        const tooLarge = () => Response.json({ error: 'too_large', max }, { status: 413, headers: { 'access-control-allow-origin': '*' } })
+        if (Number(req.headers.get('content-length')) > max) return tooLarge()
+        const chunks: Uint8Array[] = []
+        let length = 0
+        const reader = req.body.getReader()
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          length += value.byteLength
+          if (length > max) { void reader.cancel(); return tooLarge() }
+          chunks.push(value)
+        }
+        req = new Request(req, { body: new Blob(chunks) })
+      } else if (req.body && Number(req.headers.get('content-length') ?? '0') <= SIMPLE_UPLOAD_MAX) {
         req = new Request(req, { body: await req.arrayBuffer() })
       }
       return env.LEDGER.get(env.LEDGER.idFromName('uploads')).fetch(req)

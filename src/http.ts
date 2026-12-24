@@ -92,7 +92,7 @@ export function contentTypeForDownload(filename: string, storedContentType: stri
   const ext = fileExt(filename)
   if (ext === 'apk') return APK_CONTENT_TYPE
   const generic = storedContentType === DEFAULT_DOC_CONTENT_TYPE || /\/x-|^text\/xml$/.test(storedContentType)
-  return generic && TYPE_BY_EXTENSION[ext] || storedContentType
+  return generic && Object.hasOwn(TYPE_BY_EXTENSION, ext) ? TYPE_BY_EXTENSION[ext] : storedContentType
 }
 
 export function htmlEscape(s: string): string {
@@ -105,7 +105,9 @@ export function htmlEscape(s: string): string {
 export function sanitizeFilename(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? 'file'
   const cleaned = base.replace(/[\x00-\x1f\x7f]/g, '').trim()
-  return (cleaned || 'file').slice(0, 200)
+  if (!cleaned || cleaned === '.' || cleaned === '..') return 'file'
+  // A split surrogate (including one cut at the limit) breaks encodeURIComponent.
+  return cleaned.slice(0, 200).replace(/[\ud800-\udfff]/gu, '\ufffd')
 }
 
 // Header-safe fallback for the legacy `filename=` param (RFC 6266 keeps the

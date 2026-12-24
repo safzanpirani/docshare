@@ -1,0 +1,57 @@
+// Run with node --test test/cli.test.mjs. Only loopback and a fresh owner account.
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { promisify } from 'node:util'
+
+test('CLI resumes only unchanged files, prints the finalized expiry, and falls back to presign', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'a.txt')
+  const uploads = []
+  let serial = 0, legacy = false, failFinalize = true
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const send = (value, status = 200) => { res.writeHead(status); res.end(JSON.stringify(value)) }
+    if (legacy && req.url === '/api/doc/multipart') return send({}, 404)
+    if (req.url === '/api/doc/multipart' || req.url === '/api/doc/presign') {
+      const id = `example${++serial}`
+      const method = legacy ? { putUrl: `${url}/storage` } : { partSize: 16777216, parts: 1, uploadId: `session-${id}` }
+      return send({ id, ...method, downloadUrl: `${url}/d/${id}/a.txt`, expiresAt: 1000 })
+    }
+    if (req.url.startsWith('/api/doc/part/') || req.url === '/storage') {
+      uploads.push([body, req.headers['x-upload-id']])
+      return send({ etag: 'stored' })
+    }
+    if (req.url === '/api/doc/finalize') return failFinalize ? send({ error: 'interrupted' }, 500) : send({ id: JSON.parse(body).id, expiresAt: 9000 })
+    return send({}, 404)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const url = `http://127.0.0.1:${server.address().port}`
+  const run = (...flags) => promisify(execFile)('bash', ['skills/docshare/upload.sh', ...flags, file], {
+    env: { PATH: process.env.PATH, HOME: dir, DOCSHARE_ENDPOINT: url, DOCSHARE_OWNER_TOKEN: 'test-owner-token-only' },
+    timeout: 10000,
+  })
+  await writeFile(file, 'old')
+  await utimes(file, 1000, 1000)
+  await assert.rejects(run(), { code: 2 })
+  await assert.rejects(run(), { code: 2 })
+  assert.equal(serial, 1)
+  await writeFile(file, 'new')
+  await utimes(file, 1000, 1000)
+  failFinalize = false
+  const { stdout } = await run('--json')
+  assert.deepEqual(JSON.parse(stdout), {
+    id: 'example2', address: 'docshare://example2', url: `${url}/d/example2/a.txt`, rawUrl: `${url}/d/example2/a.txt?raw=1`,
+    filename: 'a.txt', size: 3, expiresAt: 9000,
+  })
+  legacy = true
+  assert.equal((await run()).stdout, `${url}/d/example3/a.txt\n`)
+  assert.deepEqual(uploads, [['old', 'session-example1'], ['new', 'session-example2'], ['new', undefined]])
+})

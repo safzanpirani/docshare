@@ -1,15 +1,22 @@
 // A zip keeps its table of contents at the end, so listing an archive of any
 // size takes one or two small range requests. One file can be taken out alone.
 import { fmtBytes, isTextKind, kindOf } from '../../src/kind.ts'
+import { sanitizeFilename } from '../../src/http.ts'
 import { $, button, el, icon, openDialog, toast } from '../ui.js'
 import { download } from './media.js'
 
 const TAIL = 128 * 1024
+const MAX_ENTRY = 300e6
+const MAX_DIRECTORY = 16 * 1024 * 1024
+const MAX_ENTRIES = 100_000
 
 async function part(cfg, from, to) {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || from >= to || to > cfg.size) throw new Error('bad zip range')
   const res = await fetch(`${cfg.path}?raw=1`, { headers: { range: `bytes=${from}-${to - 1}` } })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return new Uint8Array(await res.arrayBuffer())
+  if (res.status !== 206 && !(res.status === 200 && from === 0 && to === cfg.size)) throw new Error(`HTTP ${res.status}`)
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  if (bytes.length !== to - from) throw new Error('short zip range')
+  return bytes
 }
 
 export function endOfDirectory(tail, tailStart) {
@@ -34,6 +41,7 @@ export function readDirectory(bytes) {
   const files = []
   for (let i = 0; i + 46 <= bytes.length && v.getUint32(i, true) === 0x02014b50;) {
     const n = v.getUint16(i + 28, true), x = v.getUint16(i + 30, true), c = v.getUint16(i + 32, true)
+    if (i + 46 + n + x + c > bytes.length || files.length >= MAX_ENTRIES) throw new Error('bad zip directory')
     const f = {
       name: utf8.decode(bytes.subarray(i + 46, i + 46 + n)), flags: v.getUint16(i + 8, true), method: v.getUint16(i + 10, true),
       packed: v.getUint32(i + 20, true), size: v.getUint32(i + 24, true), offset: v.getUint32(i + 42, true),
@@ -52,22 +60,38 @@ export function readDirectory(bytes) {
   return files
 }
 
-async function extract(cfg, f) {
+export async function extract(cfg, f) {
+  if (f.size > MAX_ENTRY || f.packed > MAX_ENTRY) throw new Error('This file is too large to take out here. Download the archive.')
   if (f.flags & 1) throw new Error('This file is locked with a password.')
   if (f.method !== 0 && f.method !== 8) throw new Error('This file uses a compression the browser cannot open.')
   const head = await part(cfg, f.offset, f.offset + 30)
   const v = new DataView(head.buffer)
+  if (v.getUint32(0, true) !== 0x04034b50) throw new Error('bad zip entry')
   const start = f.offset + 30 + v.getUint16(26, true) + v.getUint16(28, true)
   const bytes = f.packed ? await part(cfg, start, start + f.packed) : new Uint8Array()
   const blob = new Blob([bytes])
-  return f.method === 0 ? blob : new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob()
+  if (f.method === 0) {
+    if (blob.size !== f.size) throw new Error('bad zip size')
+    return blob
+  }
+  // The directory size is untrusted. Stop inflation before buffering excess output.
+  let remaining = f.size
+  const limit = new TransformStream({
+    transform(chunk, controller) {
+      remaining -= chunk.byteLength
+      if (remaining < 0) throw new Error('bad zip size')
+      controller.enqueue(chunk)
+    },
+    flush() { if (remaining !== 0) throw new Error('bad zip size') },
+  })
+  return new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw')).pipeThrough(limit)).blob()
 }
 
 export async function zip(cfg) {
   const from = Math.max(0, cfg.size - TAIL)
   const tail = await part(cfg, from, cfg.size)
   const end = endOfDirectory(tail, from)
-  if (!end) throw new Error('not a zip')
+  if (!end || end.count > MAX_ENTRIES || end.size > MAX_DIRECTORY || end.offset + end.size > cfg.size) throw new Error('bad zip directory')
   const dir = end.offset >= from ? tail.subarray(end.offset - from, end.offset - from + end.size) : await part(cfg, end.offset, end.offset + end.size)
   const files = readDirectory(dir).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   $('fact').textContent = `${files.length.toLocaleString()} file${files.length === 1 ? '' : 's'}`
@@ -101,16 +125,22 @@ export async function zip(cfg) {
 }
 
 async function open(cfg, f) {
-  const name = f.name.split('/').pop()
+  const name = sanitizeFilename(f.name)
   const kind = kindOf(name, '')
   try {
-    if (f.size > 300e6) return toast('This file is too large to take out here. Download the archive.')
     if (f.size > 5e6) toast('Opening…')
     const blob = await extract(cfg, f)
     const save = () => download(blob, name)
     let body
     if (kind === 'image' && f.size < 40e6) {
-      body = el('img', { alt: name, src: URL.createObjectURL(name.endsWith('.svg') ? blob.slice(0, blob.size, 'image/svg+xml') : blob) })
+      // Do not give an SVG a navigable blob URL on the viewer's origin.
+      const src = /\.svg$/i.test(name) ? await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result)
+        reader.onerror = () => reject(reader.error)
+        reader.readAsDataURL(blob.slice(0, blob.size, 'image/svg+xml'))
+      }) : URL.createObjectURL(blob)
+      body = el('img', { alt: name, src })
     } else if ((isTextKind(kind) || f.size < 100_000) && f.size < 5e6) {
       const text = await blob.text()
       if (!text.slice(0, 8192).includes('\0')) {
@@ -123,6 +153,7 @@ async function open(cfg, f) {
     if (!body) return save()
     const d = openDialog('peek', el('div', { class: 'top' }, el('span', {}, name), button('Download', save),
       el('button', { type: 'button', class: 'btn icon', 'aria-label': 'Close', onclick: () => d.close() }, icon('close'))), body)
+    if (body.src?.startsWith('blob:')) d.addEventListener('close', () => URL.revokeObjectURL(body.src), { once: true })
   } catch (e) {
     console.error(e)
     toast(e.message.endsWith('.') ? e.message : 'This file could not be opened.')

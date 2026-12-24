@@ -1,5 +1,5 @@
 // The parts of the page script that only compute: parsers and formatters.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fmtBytes, kindLabel, kindOf, timeLeft } from '../src/kind'
 // @ts-expect-error plain JavaScript, bundled by scripts/build.mjs
 import { ansiLines, stripAnsi } from '../client/view/ansi.js'
@@ -11,8 +11,59 @@ import { highlightLines } from '../client/view/highlight.js'
 import { parseTable, separatorOf } from '../client/view/table.js'
 // @ts-expect-error see above
 import { toPngBlob } from '../client/up/images.js'
+// @ts-expect-error see above
+import { sendFile } from '../client/up/send.js'
+// @ts-expect-error see above
+import { Lines } from '../client/view/lines.js'
+// @ts-expect-error see above
+import { extract } from '../client/view/zip.js'
+
+vi.mock('../client/view/media.js', () => ({ download: vi.fn() }))
+
+it('restarts rather than combining parts when the selected file changed under the same name and timestamp', async () => {
+  const file = new File(['new'], 'clip.mp4', { lastModified: 1 })
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('old'))
+  const job = { at: Date.now(), partSize: 3, parts: 1, etags: { 1: 'old' }, hashes: { 1: btoa(String.fromCharCode(...new Uint8Array(hash))) } }
+  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ 'clip.mp4|3|1': job }) })
+  const begin = vi.fn(async () => { throw new Error('new upload') })
+  try {
+    await expect(sendFile(file, { begin, signal: new AbortController().signal })).rejects.toThrow('new upload')
+    expect(begin).toHaveBeenCalledOnce()
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('does not upload when cancelled while waiting for admission', async () => {
+  const stop = new AbortController()
+  const begin = async () => { stop.abort(); return { id: 'cancelled', parts: 1 } }
+  await expect(sendFile(new File(['x'], 'a.txt'), { begin, signal: stop.signal })).rejects.toMatchObject({ name: 'AbortError' })
+})
+
+it('caps log search results even on a single long line', () => {
+  const view = { plain: ['x'.repeat(100_000)], paint: () => {} }
+  expect(Lines.prototype.search.call(view, 'x')).toBe(50_000)
+})
+
+it('refuses a zip entry that expands past its declared size or asks for bytes outside the archive', async () => {
+  const head = new Uint8Array(30)
+  head.set([80, 75, 3, 4])
+  const packed = new Uint8Array([0x73, 0x74, 0x04, 0x00]) // raw deflate of AA
+  const cfg = { path: '/a.zip', size: 34 }
+  const entry = { method: 8, offset: 0, size: 1, packed: 4 }
+  const fetchPart = vi.fn(async (_url: string, opts: { headers: { range: string } }) => new Response(opts.headers.range === 'bytes=0-29' ? head : packed, { status: 206 }))
+  vi.stubGlobal('fetch', fetchPart)
+  try {
+    await expect(extract(cfg, entry)).rejects.toThrow('bad zip size')
+    expect(await (await extract(cfg, { ...entry, size: 2 })).text()).toBe('AA')
+    await expect(extract(cfg, { ...entry, offset: 20 })).rejects.toThrow('bad zip range')
+    expect(fetchPart).toHaveBeenCalledTimes(4)
+  } finally { vi.unstubAllGlobals() }
+})
 
 describe('kindOf', () => {
+  it('labels filenames that match inherited object properties', () => {
+    expect(kindLabel('x.constructor', 'file')).toBe('File')
+    expect(kindLabel('x.__proto__', 'file')).toBe('File')
+  })
   it.each([
     ['clip.mp4', 'application/octet-stream', 'video'], ['x.bin', 'video/webm', 'video'], ['main.ts', 'video/mp2t', 'text'], ['Dockerfile', '', 'text'],
     ['a.svg', 'image/svg+xml', 'image'], ['a.apk', '', 'zip'], ['a.PDF', '', 'pdf'], ['noext', 'text/plain', 'text'], ['x.bin', 'application/octet-stream', 'file'], ['a.jsonl', '', 'text'],

@@ -6,10 +6,16 @@ const LANES = 3
 const TRIES = 6
 
 const sleep = (ms, signal) => new Promise((done, fail) => {
+  signal?.throwIfAborted()
   const t = setTimeout(done, ms)
   signal?.addEventListener('abort', () => { clearTimeout(t); fail(new DOMException('', 'AbortError')) }, { once: true })
 })
-const online = () => navigator.onLine === false ? new Promise((done) => addEventListener('online', done, { once: true })) : undefined
+const online = (signal) => navigator.onLine === false ? new Promise((done, fail) => {
+  signal.throwIfAborted()
+  const abort = () => fail(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  addEventListener('online', () => { signal.removeEventListener('abort', abort); done() }, { once: true, signal })
+}) : undefined
 
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE) || '{}') } catch { return {} } }
 const save = (all) => { try { localStorage.setItem(STORE, JSON.stringify(all)) } catch { /* resuming is a convenience */ } }
@@ -51,15 +57,35 @@ function putPart(url, headers, blob, onBytes, signal) {
   })
 }
 
+// Two files picked from different folders can have the same name, size and
+// modification time. Reuse a part only if those exact bytes were sent.
+async function fingerprint(blob) {
+  if (!crypto.subtle) return undefined
+  const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+  return btoa(String.fromCharCode(...new Uint8Array(hash)))
+}
+
 // begin() asks the server for an upload and may wait or ask the person first.
 export async function sendFile(file, { headers, begin, facts, signal, onProgress, onState }) {
   let all = load()
   let job = all[keyOf(file)]
-  if (job && Date.now() - job.at > 20 * 3600 * 1000) job = undefined
+  if (job && (!job.hashes || Date.now() - job.at > 20 * 3600 * 1000)) job = undefined
+  signal.throwIfAborted()
+  if (job) {
+    for (const n of Object.keys(job.etags)) {
+      const saved = job.hashes?.[n]
+      if (!saved || saved !== await fingerprint(file.slice((n - 1) * job.partSize, n * job.partSize))) {
+        job = undefined
+        break
+      }
+      signal.throwIfAborted()
+    }
+  }
   const resumed = !!job
   if (!job) {
     const { id, uploadId, partSize, parts, downloadUrl, filename } = await begin()
-    job = { id, uploadId, partSize, parts, url: downloadUrl, filename, etags: {}, at: Date.now() }
+    signal.throwIfAborted()
+    job = { id, uploadId, partSize, parts, url: downloadUrl, filename, etags: {}, hashes: {}, at: Date.now() }
     all = load(); all[keyOf(file)] = job; save(all)
   }
   const sent = {}
@@ -73,21 +99,26 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
   const todo = Array.from({ length: job.parts }, (_, i) => i + 1).filter((n) => !job.etags[n])
   const lane = async () => {
     for (let n; (n = todo.shift());) {
+      const from = (n - 1) * job.partSize
+      const blob = file.slice(from, from + size(n))
+      const hash = await fingerprint(blob)
       for (let attempt = 1; ; attempt++) {
         try {
-          const from = (n - 1) * job.partSize
-          const { etag } = await putPart(`/api/doc/part/${job.id}/${n}`, { 'x-upload-id': job.uploadId }, file.slice(from, from + size(n)),
+          stop.signal.throwIfAborted()
+          const { etag } = await putPart(`/api/doc/part/${job.id}/${n}`, { 'x-upload-id': job.uploadId }, blob,
             (b) => { sent[n] = Math.min(b, size(n)); onState('sending'); report() }, stop.signal)
+          stop.signal.throwIfAborted()
+          job.hashes[n] = hash
           job.etags[n] = etag
           sent[n] = size(n)
           all = load(); all[keyOf(file)] = job; save(all)
           break
         } catch (e) {
           sent[n] = 0
-          if (e.name === 'AbortError' || e.status === 404 || e.status === 400 || attempt >= TRIES) { stop.abort(); throw e }
+          if (e.name === 'AbortError' || [400, 404, 410].includes(e.status) || attempt >= TRIES) { stop.abort(); throw e }
           report()
           onState('retrying')
-          await online()
+          await online(stop.signal)
           await sleep(Math.min(20_000, 1000 * 2 ** (attempt - 1)), stop.signal)
         }
       }
@@ -100,6 +131,7 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
     const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason)
     if (failed.length) throw failed.find((e) => e.name !== 'AbortError') || failed[0]
     await poster
+    signal.throwIfAborted()
     onState('finishing')
     const body = { id: job.id, parts: Object.entries(job.etags).map(([n, etag]) => ({ partNumber: +n, etag })), media: facts?.media }
     for (let attempt = 1; ; attempt++) {
@@ -114,8 +146,8 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
     }
   } catch (e) {
     // The server no longer knows this upload: start over once.
-    if (resumed && (e.status === 404 || e.status === 400)) { forget(file); return sendFile(file, { headers, begin, facts, signal, onProgress, onState }) }
-    if (e.status && e.status < 500) forget(file)
+    if (resumed && [400, 404, 410].includes(e.status)) { forget(file); return sendFile(file, { headers, begin, facts, signal, onProgress, onState }) }
+    if (e.status && (e.status < 500 || e.status === 507)) forget(file)
     throw e
   }
 }

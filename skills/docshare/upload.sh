@@ -283,7 +283,9 @@ PART_TRIES=6
 # The same file, unchanged, on the same server.
 job_dir() { # job_dir <path> <name> <size>
   local stamp
-  stamp=$(stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0)
+  # Seconds alone miss a same-size rewrite. Follow symlinks and include file
+  # identity and high-resolution change time even when mtime was preserved.
+  stamp=$(stat -Lc '%d:%i:%s:%y:%z' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm:%Fc' "$1") || return 1
   printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s|%s|%s' "$ENDPOINT" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
 }
 
@@ -292,7 +294,7 @@ send_part() { # send_part <n> — uses the variables of send_parts
   for (( try = 1; try <= PART_TRIES; try++ )); do
     out=$(dd if="$path" bs=1048576 skip=$(( (n - 1) * partsize / 1048576 )) count=$(( partsize / 1048576 )) 2>/dev/null \
       | curl --silent --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time 1800 -X PUT \
-        -H "x-upload-id: $uploadid" -H 'content-type: application/octet-stream' -H 'expect:' \
+        -H "@$job/upload-header" -H 'content-type: application/octet-stream' -H 'expect:' \
         --data-binary @- -w '\n%{http_code}' "$ENDPOINT/api/doc/part/$id/$n") || out=$'\n0'
     code=${out##*$'\n'}
     if [ "$code" = 200 ]; then
@@ -300,7 +302,7 @@ send_part() { # send_part <n> — uses the variables of send_parts
       if [ -n "$out" ]; then printf '%s' "$out" >"$sent/$n.tmp" && mv "$sent/$n.tmp" "$sent/$n"; return 0; fi
     fi
     # The server does not know this upload, or refuses the part: no retry helps.
-    case "$code" in 400|404) echo "$code" >"$sent/failed"; return 1 ;; esac
+    case "$code" in 400|404|410) echo "$code" >"$sent/failed"; return 1 ;; esac
     [ ! -e "$sent/failed" ] && kill -0 $$ 2>/dev/null || return 1
     [ "$try" = "$PART_TRIES" ] || sleep $(( try < 5 ? 1 << (try - 1) : 15 ))
   done
@@ -358,7 +360,7 @@ media_facts() { # media_facts <path> <mime>
   at=$(awk "BEGIN{d=${d:-0}/3; print d<1?d:1}")
   ffmpeg -v error -ss "$at" -i "$1" -frames:v 1 -vf "scale='min(1280,iw)':-2" -q:v 5 -y "$TMPPOSTER/p.jpg" </dev/null 2>/dev/null || rm -f "$TMPPOSTER/p.jpg"
   if [ -s "$TMPPOSTER/p.jpg" ]; then
-    curl --silent --max-time 30 -X PUT -H "x-upload-id: $uploadid" -H 'content-type: image/jpeg' --data-binary "@$TMPPOSTER/p.jpg" \
+    curl --silent --max-time 30 -X PUT -H "@$job/upload-header" -H 'content-type: image/jpeg' --data-binary "@$TMPPOSTER/p.jpg" \
       --output /dev/null "$ENDPOINT/api/doc/poster/$id" || true
   fi
 }
@@ -423,12 +425,12 @@ upload_one() { # upload_one <path> <name>
   dlurl=$(json_field "$BODY" downloadUrl)
   uploadid=$(json_field "$BODY" uploadId)
   [ -n "$id" ] && [ -n "$puturl$uploadid" ] && [ -n "$dlurl" ] || die "$name: the server returned incomplete upload metadata" "$EX_SERVER"
-  local presigned=$BODY final="{\"id\":\"$id\"}"
+  local final="{\"id\":\"$id\"}"
 
   if [ -n "$uploadid" ]; then
     partsize=$(json_field "$BODY" partSize)
     parts=$(json_field "$BODY" parts)
-    ( umask 077; mkdir -p "$job"; printf '%s' "$BODY" >"$job/begin" )
+    ( umask 077; mkdir -p "$job"; printf '%s' "$BODY" >"$job/begin"; printf 'x-upload-id: %s\n' "$uploadid" >"$job/upload-header" )
     # Named after the upload, so nothing left from an earlier one can mix in.
     sent="$job/$id"
     say "Uploading $name"
@@ -444,6 +446,10 @@ upload_one() { # upload_one <path> <name>
       die "$name: the connection failed; run the same command again to continue where it stopped" "$EX_SERVER"
     fi
     media_facts "$path" "$mime"
+    if [ "$(job_dir "$path" "$name" "$size")" != "$job" ]; then
+      rm -rf "$job"
+      die "$name: file changed during upload; run the command again" "$EX_SERVER"
+    fi
     final="{\"id\":\"$id\"$MEDIA,\"parts\":["
     for (( n = 1; n <= parts; n++ )); do
       [ "$n" = 1 ] || final="$final,"
@@ -489,7 +495,7 @@ upload_one() { # upload_one <path> <name>
   if [ "$JSON" = 1 ]; then
     printf '{"id":"%s","address":"%s","url":%s,"rawUrl":%s,"filename":%s,"size":%s,"expiresAt":%s}\n' \
       "$id" "$address" "$(json_str "$dlurl")" "$(json_str "$dlurl?raw=1")" "$(json_str "$name")" "$size" \
-      "$(json_field "$presigned" expiresAt)"
+      "$(json_field "$BODY" expiresAt)"
     return
   fi
   url=$dlurl
@@ -574,6 +580,7 @@ cmd_upload() {
   done
   [ ${#files[@]} -gt 0 ] || { usage >&2; exit "$EX_USAGE"; }
   [ ${#files[@]} -gt 1 ] || TOGETHER=0
+  [ "$TOGETHER" = 0 ] || [ ${#files[@]} -le 100 ] || die '--together accepts at most 100 files' "$EX_USAGE"
   for arg in "${files[@]}"; do
     [ "$arg" = - ] || [ -f "$arg" ] || [ -d "$arg" ] || die "no such file: $arg" "$EX_NOINPUT"
   done

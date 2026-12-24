@@ -120,10 +120,12 @@ npm install
 npx wrangler r2 bucket create docshare
 ```
 
-### 2. Lifecycle rule (enforces the 24h TTL)
-Dashboard → R2 → `docshare` → Settings → Object lifecycle rules → Add rule:
-prefix empty (all objects), action **Delete objects** after **1 day**.
-Without this, uploads are never deleted.
+### 2. Lifecycle rules (enforce the 24h TTL)
+Dashboard → R2 → `docshare` → Settings → Object lifecycle rules:
+- prefix empty (all objects), action **Delete objects** after **1 day**. Without
+  this, uploads are never deleted.
+- prefix empty, action **Abort incomplete multipart uploads** after **1 day**. The
+  default is 7 days, and unfinished parts take space that no cap counts.
 
 ### 3. Bucket CORS (so the browser can PUT direct to R2)
 The presigned upload is a cross-origin PUT from `docs.safzan.dev` to the R2 S3

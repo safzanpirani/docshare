@@ -12,9 +12,7 @@ type Headers = { get(name: string): string | null }
 const UNFURLER = /discordbot|telegrambot|slackbot|twitterbot|facebookexternalhit|facebot|whatsapp|linkedinbot|skypeuripreview|redditbot|mastodon|bluesky|cardyb|embedly|iframely|pinterest|vkshare/i
 const EMBEDS_BYTES: ReadonlySet<Kind> = new Set(['video', 'audio', 'image'])
 
-// Every header the answer depends on. A cache that honours Vary keeps the page
-// and the bytes apart; one that ignores it is covered by the page being
-// `private`, so only the bytes, which also work when opened, can be shared.
+// Both answers are private: shared caches need not honor arbitrary Vary keys.
 export const PAGE_VARY = 'Accept, Sec-Fetch-Dest, User-Agent, Range'
 
 export function wantsPage(headers: Headers, kind: Kind): boolean {

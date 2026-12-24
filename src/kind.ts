@@ -67,7 +67,7 @@ const NOUNS: Partial<Record<Kind, string>> = { video: 'video', audio: 'audio', i
 // "MP4 video", "Android app", "BIN file" — two or three words for the header.
 export function kindLabel(filename: string, kind: Kind): string {
   const ext = fileExt(filename)
-  if (NAMES[ext]) return NAMES[ext]
+  if (Object.hasOwn(NAMES, ext)) return NAMES[ext]
   const noun = NOUNS[kind]
   const hasExt = filename.includes('.') && /^[a-z0-9]{1,8}$/.test(ext)
   if (!noun) return hasExt ? (kind === 'file' ? `${ext.toUpperCase()} file` : ext.toUpperCase()) : 'File'

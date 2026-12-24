@@ -29,7 +29,7 @@ export class Lines {
     this.breakAt = this.raw.length
     this.end = end
     this.loaded = text
-    if (end) this.raw.push(...split(end.text))
+    if (end) for (const line of split(end.text)) this.raw.push(line)
     this.ansi = hasAnsi(text) || (end && hasAnsi(end.text))
     this.plain = this.ansi ? this.raw.map(stripAnsi) : this.raw
     this.levels = !this.ansi && /^(log|out|err)$/.test(cfg.ext)
@@ -157,7 +157,7 @@ export class Lines {
     if (this.query) {
       for (let i = 0; i < this.plain.length && this.hits.length < 50_000; i++) {
         const low = this.plain[i].toLowerCase()
-        for (let at = low.indexOf(this.query); at >= 0; at = low.indexOf(this.query, at + this.query.length)) this.hits.push([i, at])
+        for (let at = low.indexOf(this.query); at >= 0 && this.hits.length < 50_000; at = low.indexOf(this.query, at + this.query.length)) this.hits.push([i, at])
       }
     }
     if (this.rows) { this.rows = this.only(); this.layout() }
