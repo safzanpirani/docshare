@@ -8,23 +8,16 @@ import ogSvg from '../public/og.svg'
 import icon192 from '../public/icon-192.png'
 import icon512 from '../public/icon-512.png'
 import { readConfig } from './config'
+import { COLLECTION_TYPE, docUrl, type Bindings, type DocMeta } from './env'
+import { APP_CSS, APP_CSS_HASH, ASSETS, PAGE_CSS, PAGE_CSS_HASH } from './generated'
 import { durableCounters, pruneCounters, type CounterStore } from './ledger'
 import {
   DEFAULT_DOC_CONTENT_TYPE,
-  asciiFilename,
   clientIp,
-  contentTypeForDownload,
+  htmlEscape,
   isForbiddenCrossOrigin,
-  isPdfFile,
-  isViewableText,
-  mediaKind,
   nonNegative,
-  normalizeContentType,
-  parseSingleRange,
-  returnedRangeBounds,
-  rfc5987Value,
   sanitizeFilename,
-  shouldServeInline,
   timingSafeEqual,
 } from './http'
 import { generateId, isValidId } from './id'
@@ -37,7 +30,7 @@ import {
   imageKey,
   parseImageKey,
 } from './image'
-import { mediaPage, MEDIA_CSP } from './media'
+import { scriptFolder } from './page'
 import { runOcr } from './ocr'
 import { OWNER_TOKEN_HEADER, ownerTagFrom, ownsItem } from './owner'
 import { copyR2Object, presignPutUrl } from './presign'
@@ -53,62 +46,34 @@ import {
   refundsCallerToday,
 } from './ratelimit'
 import { type RoomCandidate, type RoomNeed, computeNeed, isBlocked, planRoom } from './room'
+import { registerShareRoutes, siteOf } from './share'
+import { pruneTombstones, recall, rememberDelete, rememberUpload } from './tombstones'
 import { addStorageUsed, getStorageUsed, reconcileStorage, withinStorageCap } from './storage'
-import { VIEWER_CSP, viewerPage } from './viewer'
 
 // Hard ceiling on the simple PUT /upload/:filename route. CF Workers cap the
 // request body at 100MB on Free/Pro. For files larger than this, clients must
 // use the 3-step presigned flow (/api/doc/presign → PUT to R2 → /finalize).
 const SIMPLE_UPLOAD_MAX = 100 * 1024 * 1024
 
-// CSP for the app shell. The app loads ES modules and WASM (jsquash) from
-// esm.sh, highlight.js styles from cdnjs, and PUTs file bytes directly to R2,
-// so those three hosts are pinned explicitly and everything else is denied.
-const APP_CSP = [
+// Every part but the last has this size (an R2 rule). 16 MB is a few seconds on
+// a home line, which is what one retry costs, and keeps 5 GB under 300 parts.
+const PART_BYTES = 16 * 1024 * 1024
+
+// The upload page runs its own script folder and nothing else. WASM is the WebP
+// encoder, which only Safari needs.
+const appCsp = (origin: string) => [
   "default-src 'none'",
-  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://esm.sh",
-  "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
+  `script-src ${scriptFolder(origin)} 'wasm-unsafe-eval'`,
+  `style-src '${PAGE_CSS_HASH}' '${APP_CSS_HASH}'`,
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
-  "font-src 'self' data:",
-  "connect-src 'self' https://esm.sh https://*.r2.cloudflarestorage.com",
-  "worker-src 'self' blob:",
+  "connect-src 'self'",
+  "worker-src 'self'",
   "manifest-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
 ].join('; ')
-
-type RateLimiter = {
-  limit: (opts: { key: string }) => Promise<{ success: boolean }>
-}
-
-type Bindings = {
-  BUCKET: R2Bucket
-  QUOTA: CounterStore
-  LEDGER: DurableObjectNamespace
-  UPLOAD_LIMITER: RateLimiter
-  DOC_LIMITER: RateLimiter
-  OCR_LIMITER: RateLimiter
-  GEMINI_API_KEY: string
-  GEMINI_MODEL: string
-  PUBLIC_ORIGIN: string
-  TTL_HOURS: string
-  MAX_UPLOAD_BYTES: string
-  MAX_DOC_BYTES: string
-  MAX_ADMIN_DOC_BYTES: string
-  DOC_DAILY_COUNT: string
-  DOC_DAILY_BYTES: string
-  MAX_TOTAL_BYTES: string
-  // R2 S3-API credentials for presigning (set as secrets)
-  R2_ACCOUNT_ID: string
-  R2_BUCKET_NAME: string
-  R2_ACCESS_KEY_ID: string
-  R2_SECRET_ACCESS_KEY: string
-  // Optional shared password that lets the owner bypass the per-IP daily cap.
-  // Set as a secret; unset means no bypass exists.
-  ADMIN_KEY: string
-}
 
 // True when the request carries the owner's admin password, granting a bypass
 // of the per-IP daily upload cap. A blank/unset ADMIN_KEY means no bypass.
@@ -119,20 +84,6 @@ function isAdmin(c: { env: Bindings; req: { header: (n: string) => string | unde
   const supplied = c.req.header('x-admin-key')
   if (!supplied) return false
   return timingSafeEqual(supplied, key)
-}
-
-type DocMeta = {
-  filename?: string
-  contentType?: string
-  size?: number
-  chargedSize?: number
-  uploadedAt?: number
-  expiresAt?: number
-  finalized?: boolean
-  uploaderTag?: string
-  ownerTag?: string
-  dailyCharged?: boolean
-  maxBytes?: number
 }
 
 const app = new Hono<{ Bindings: Bindings }>()
@@ -206,16 +157,21 @@ function wantsMakeRoom(c: Context<{ Bindings: Bindings }>, bodyFlag?: unknown): 
   return bodyFlag === true || c.req.header('x-make-room') === '1'
 }
 
-function docUrl(origin: string, id: string, filename: string): string {
-  return `${origin}/d/${id}/${encodeURIComponent(filename)}`
+function homeHtml(env: Bindings): string {
+  const site = siteOf(env)
+  const fill: Record<string, string> = {
+    site: htmlEscape(site.name), origin: htmlEscape(site.origin), css: PAGE_CSS, appcss: APP_CSS, js: ASSETS['app.js'],
+    hours: String(readConfig(env).ttlHours),
+  }
+  return indexHtml.replace(/\{\{(\w+)\}\}/g, (_, key: string) => fill[key] ?? '')
 }
 
 app.get('/', (c) => {
   c.header('cache-control', 'public, max-age=300')
-  c.header('content-security-policy', APP_CSP)
+  c.header('content-security-policy', appCsp(c.env.PUBLIC_ORIGIN))
   c.header('x-content-type-options', 'nosniff')
   c.header('referrer-policy', 'no-referrer')
-  return c.html(indexHtml)
+  return c.html(homeHtml(c.env))
 })
 
 // llms.txt — see https://llmstxt.org/ — gives LLMs/agents a curated overview
@@ -253,10 +209,10 @@ app.get('/manifest.webmanifest', (c) => {
   c.header('content-type', 'application/manifest+json; charset=utf-8')
   c.header('cache-control', 'public, max-age=3600')
   return c.body(JSON.stringify({
-    name: 'docshare', short_name: 'docshare',
-    description: 'Share files, images & video with coding agents. 24h auto-delete.',
+    name: siteOf(c.env).name, short_name: siteOf(c.env).name,
+    description: 'Share a file with a link that lasts a day.',
     start_url: '/', scope: '/', display: 'standalone',
-    background_color: '#0b0a10', theme_color: '#a78bfa',
+    background_color: '#151618', theme_color: '#151618',
     icons: [
       { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
       { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
@@ -364,6 +320,7 @@ app.put('/upload/:filename', async (c) => {
     })
     await addStorageUsed(c.env.QUOTA, buf.byteLength)
     storageCharged = buf.byteLength
+    await rememberUpload(c.env.GONE, id, uploadedAt, expiresAt)
   } catch (e) {
     await refund()
     if (storageCharged > 0) await addStorageUsed(c.env.QUOTA, -storageCharged)
@@ -443,6 +400,7 @@ app.post('/api/upload', async (c) => {
     })
     await addStorageUsed(c.env.QUOTA, buf.byteLength)
     storageCharged = buf.byteLength
+    await rememberUpload(c.env.GONE, id, uploadedAt, uploadedAt + cfg.ttlMs)
   } catch (e) {
     if (storageCharged > 0) await addStorageUsed(c.env.QUOTA, -storageCharged)
     await c.env.BUCKET.delete(key)
@@ -469,21 +427,6 @@ async function findImage(
   }
   return undefined
 }
-
-app.get('/i/:filename{[A-Za-z0-9]+\\.(webp|png)}', async (c) => {
-  const filename = c.req.param('filename')
-  const parsed = parseImageKey(`img/${filename}`)
-  if (!parsed) return c.notFound()
-  const obj = await c.env.BUCKET.get(`img/${filename}`)
-  if (!obj) return c.notFound()
-  const headers = new Headers()
-  obj.writeHttpMetadata(headers)
-  headers.set('content-type', contentTypeFor(parsed.format))
-  headers.set('cache-control', 'public, max-age=300, s-maxage=86400, immutable')
-  headers.set('x-content-type-options', 'nosniff')
-  if (obj.httpEtag) headers.set('etag', obj.httpEtag)
-  return new Response(obj.body, { headers })
-})
 
 app.post('/api/ocr/:id', async (c) => {
   const id = c.req.param('id')
@@ -533,9 +476,17 @@ app.post('/api/ocr/:id', async (c) => {
 // download so an LLM/agent can fetch the raw file.
 // ----------------------------------------------------------------------------
 
-// Step 1: reserve an id without charging daily quota. Content-Length is signed
-// so the direct R2 PUT must contain exactly the declared number of bytes.
-app.post('/api/doc/presign', async (c) => {
+// Step 1: reserve an id without charging daily quota, then hand out a way to
+// send the bytes. Two ways exist:
+//   presign    one PUT straight to R2. Content-Length is signed, so it must
+//              contain exactly the declared number of bytes.
+//   multipart  parts of PART_BYTES through this Worker. A dropped connection
+//              costs one part instead of the whole file, and a client that
+//              keeps the part etags can continue later.
+app.post('/api/doc/presign', (c) => beginUpload(c, false))
+app.post('/api/doc/multipart', (c) => beginUpload(c, true))
+
+async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolean) {
   const ip = clientIp(c.req.raw)
   const { success } = await c.env.DOC_LIMITER.limit({ key: ip })
   if (!success) return rateLimitedJson(c)
@@ -584,13 +535,15 @@ app.post('/api/doc/presign', async (c) => {
   const uploadedAt = Date.now()
   const expiresAt = uploadedAt + cfg.ttlMs
 
-  let putUrl: string
-  try {
-    putUrl = await presignPutUrl(c.env, `pending/${id}`, size)
-  } catch (e) {
-    // Never surface the signer's message — it can name the account and bucket.
-    console.error('presign_failed', (e as Error).message)
-    return c.json({ error: 'presign_failed' }, 500)
+  let putUrl: string | undefined
+  if (!multipart) {
+    try {
+      putUrl = await presignPutUrl(c.env, `pending/${id}`, size)
+    } catch (e) {
+      // Never surface the signer's message — it can name the account and bucket.
+      console.error('presign_failed', (e as Error).message)
+      return c.json({ error: 'presign_failed' }, 500)
+    }
   }
 
   const uploaderTag = await hashIp(ip)
@@ -599,7 +552,15 @@ app.post('/api/doc/presign', async (c) => {
     if (!quota.ok) return c.json(quotaErrorBody(quota), 429)
   }
 
+  // Parts go to the final key: it stays unreadable until finalize completes the
+  // upload, and nothing can write to it afterwards.
+  const parts = Math.ceil(size / PART_BYTES)
+  const uploadId = multipart
+    ? (await c.env.BUCKET.createMultipartUpload(`doc/${id}`, { httpMetadata: { contentType } })).uploadId
+    : undefined
+
   const meta: DocMeta = {
+    ...(uploadId ? { uploadId, parts } : {}),
     filename,
     contentType,
     size,
@@ -618,17 +579,71 @@ app.post('/api/doc/presign', async (c) => {
 
   const downloadUrl = docUrl(c.env.PUBLIC_ORIGIN, id, filename)
   return c.json({
-    id, putUrl, downloadUrl, rawUrl: `${downloadUrl}?raw=1`, filename, uploadedAt, expiresAt, size,
+    id, ...(uploadId ? { uploadId, partSize: PART_BYTES, parts } : { putUrl }),
+    downloadUrl, rawUrl: `${downloadUrl}?raw=1`, filename, uploadedAt, expiresAt, size,
     ...(evicted.length ? { evicted } : {}),
   })
+}
+
+// Step 2 of a part upload. Runs outside the ledger's queue (see the default
+// export) and streams, so many parts can be in flight at once.
+app.put('/api/doc/part/:id/:n', async (c) => {
+  const id = c.req.param('id')
+  const n = Number(c.req.param('n'))
+  const uploadId = c.req.header('x-upload-id')
+  if (!isValidId(id) || !uploadId) return c.json({ error: 'bad_request', hint: 'Send x-upload-id from /api/doc/multipart.' }, 400)
+  const metaObj = await c.env.BUCKET.get(`meta/${id}.json`)
+  const meta = metaObj ? await metaObj.json<DocMeta>() : undefined
+  if (!meta || meta.finalized || meta.uploadId !== uploadId) {
+    return c.json({ error: 'not_found', hint: 'This upload is finished or was never started. Start again.' }, 404)
+  }
+  const parts = nonNegative(meta.parts)
+  if (!Number.isInteger(n) || n < 1 || n > parts) return c.json({ error: 'bad_part', parts }, 400)
+  const expected = n < parts ? PART_BYTES : nonNegative(meta.size) - PART_BYTES * (parts - 1)
+  if (Number(c.req.header('content-length')) !== expected || !c.req.raw.body) {
+    return c.json({ error: 'bad_part_size', expected }, 400)
+  }
+  const part = await c.env.BUCKET.resumeMultipartUpload(`doc/${id}`, uploadId).uploadPart(n, c.req.raw.body)
+  return c.json({ partNumber: part.partNumber, etag: part.etag })
 })
+
+// A still of a video, sent by an uploader that can make one, for the player and
+// for link cards. Only while the upload is open, by whoever holds its uploadId.
+const POSTER_MAX = 512 * 1024
+app.put('/api/doc/poster/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!isValidId(id)) return c.json({ error: 'bad_id' }, 400)
+  if (Number(c.req.header('content-length') ?? '0') > POSTER_MAX) return c.json({ error: 'too_large', max: POSTER_MAX }, 413)
+  const metaObj = await c.env.BUCKET.get(`meta/${id}.json`)
+  const meta = metaObj ? await metaObj.json<DocMeta>() : undefined
+  if (!meta || meta.finalized || !meta.uploadId || meta.uploadId !== c.req.header('x-upload-id')) {
+    return c.json({ error: 'not_found' }, 404)
+  }
+  const bytes = new Uint8Array(await c.req.arrayBuffer())
+  if (bytes.byteLength > POSTER_MAX) return c.json({ error: 'too_large', max: POSTER_MAX }, 413)
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return c.json({ error: 'unsupported_format', supported: ['jpeg'] }, 415)
+  await c.env.BUCKET.put(`poster/${id}.jpg`, bytes, { httpMetadata: { contentType: 'image/jpeg' } })
+  await c.env.BUCKET.put(`meta/${id}.json`, JSON.stringify({ ...meta, poster: true }), { httpMetadata: { contentType: 'application/json' } })
+  return c.json({ ok: true })
+})
+
+// Picture size and length as the uploader measured them: the page reserves the
+// right box before the file arrives. Display only, so bad values are dropped.
+function mediaFacts(value: unknown): Pick<DocMeta, 'width' | 'height' | 'duration'> {
+  const v = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
+  const width = Math.round(nonNegative(v.width)), height = Math.round(nonNegative(v.height)), duration = nonNegative(v.duration)
+  return {
+    ...(width && height && width <= 20_000 && height <= 20_000 ? { width, height } : {}),
+    ...(duration ? { duration } : {}),
+  }
+}
 
 // Step 3 is required: publish an immutable snapshot and charge its actual size.
 // The still-valid PUT URL can only overwrite pending/, never the shared object.
 app.post('/api/doc/finalize', async (c) => {
   const ip = clientIp(c.req.raw)
   const cfg = readConfig(c.env)
-  let body: { id?: unknown }
+  let body: { id?: unknown; parts?: unknown; media?: unknown }
   try {
     body = await c.req.json()
   } catch {
@@ -645,6 +660,8 @@ app.post('/api/doc/finalize', async (c) => {
     return c.json({ id, size: meta.size, uploadedAt: meta.uploadedAt, expiresAt: meta.expiresAt, finalized: true })
   }
   if (nonNegative(meta.expiresAt) <= Date.now()) return c.json({ error: 'expired' }, 410)
+
+  if (meta.uploadId) return finalizeParts(c, id, meta, ip, body)
 
   // For files under SIMPLE_UPLOAD_MAX, stream through the R2 binding (binds
   // size and body to one version). For larger files, head + server-side S3
@@ -691,12 +708,14 @@ app.post('/api/doc/finalize', async (c) => {
     storageAdjusted = true
     await c.env.BUCKET.put(`meta/${id}.json`, JSON.stringify({
       ...meta,
+      ...mediaFacts(body.media),
       size: actualSize,
       chargedSize: charged ? actualSize : 0,
       uploadedAt,
       expiresAt: uploadedAt + cfg.ttlMs,
       finalized: true,
     }), { httpMetadata: { contentType: 'application/json' } })
+    await rememberUpload(c.env.GONE, id, uploadedAt, uploadedAt + cfg.ttlMs)
   } catch (e) {
     if (charged) await refundDaily(c.env.QUOTA, ip, actualSize, uploadedAt, meta.uploaderTag, true)
     if (storageAdjusted) await addStorageUsed(c.env.QUOTA, -actualSize)
@@ -707,151 +726,104 @@ app.post('/api/doc/finalize', async (c) => {
   return c.json({ id, size: actualSize, uploadedAt, expiresAt: uploadedAt + cfg.ttlMs, finalized: true })
 })
 
-// Download / inline-serve. The :filename segment is cosmetic (so curl/agents
-// save a sensible name); the id is the real key.
-//
-// Serving everything as `attachment` blocks stored-XSS via .html/.svg uploads,
-// but it also stops Discord/Telegram from auto-playing video embeds and stops
-// the browser from previewing images. Compromise: known-safe browser media
-// types get `inline`; everything else stays `attachment` + nosniff.
-// Watch page — the human-facing player. Kept off /d/ on purpose: /d/ is the
-// URL the UI copies and agents fetch, and it must stay raw bytes.
-app.get('/w/:id/:filename', serveWatch)
-app.get('/w/:id', serveWatch)
-
-async function serveWatch(c: Context<{ Bindings: Bindings }>) {
-  const id = c.req.param('id') ?? ''
-  if (!isValidId(id)) return c.json({ error: 'bad_id' }, 400)
-
-  const metaObj = await c.env.BUCKET.get(`meta/${id}.json`)
-  if (!metaObj) return c.json({ error: 'not_found' }, 404)
-  const meta = await metaObj.json<{
-    filename?: string
-    contentType?: string
-    size?: number
-    expiresAt?: number
-  }>()
-
-  const filename = sanitizeFilename(meta.filename || id)
-  const contentType = normalizeContentType(meta.contentType || DEFAULT_DOC_CONTENT_TYPE)
-  const kind = mediaKind(filename, contentType)
-  // Anything that isn't playable belongs on /d/, which already picks the text
-  // viewer, the PDF viewer, or a download.
-  if (!kind) return c.redirect(`/d/${id}/${encodeURIComponent(filename)}`, 302)
-
-  return c.html(
-    mediaPage({
-      id,
-      filename,
-      contentType,
-      kind,
-      size: nonNegative(meta.size),
-      expiresAt: nonNegative(meta.expiresAt),
-      fileUrl: `${c.env.PUBLIC_ORIGIN}/d/${id}/${encodeURIComponent(filename)}`,
-    }),
-    200,
-    {
-      'cache-control': 'public, max-age=60',
-      'content-security-policy': MEDIA_CSP,
-      'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer',
-    },
-  )
-}
-
-app.get('/d/:id/:filename', serveDoc)
-app.get('/d/:id', serveDoc)
-
-async function serveDoc(c: Context<{ Bindings: Bindings }>) {
-  const id = c.req.param('id') ?? ''
-  if (!isValidId(id)) return c.json({ error: 'bad_id' }, 400)
-
-  let filename = id
-  let contentType = DEFAULT_DOC_CONTENT_TYPE
-  const metaObj = await c.env.BUCKET.get(`meta/${id}.json`)
-  if (metaObj) {
-    const meta = await metaObj.json<{ filename?: string; contentType?: string }>()
-    if (meta.filename) filename = sanitizeFilename(meta.filename)
-    if (meta.contentType) contentType = normalizeContentType(meta.contentType)
+// Publish a part upload: every part has the exact size checked in step 2, so
+// the declared size is the real one and quotas can be charged before R2 joins
+// the parts. Nothing is copied.
+async function finalizeParts(
+  c: Context<{ Bindings: Bindings }>, id: string, meta: DocMeta, ip: string, body: { parts?: unknown; media?: unknown },
+) {
+  const cfg = readConfig(c.env)
+  const size = nonNegative(meta.size)
+  const parts = (Array.isArray(body.parts) ? body.parts : [])
+    .map((p) => ({ partNumber: Number(p?.partNumber), etag: String(p?.etag ?? '') }))
+    .sort((a, b) => a.partNumber - b.partNumber)
+  if (parts.length !== meta.parts || parts.some((p, i) => p.partNumber !== i + 1 || !p.etag)) {
+    return c.json({ error: 'missing_parts', parts: meta.parts, hint: 'Send every part as {"partNumber", "etag"}.' }, 400)
   }
-  contentType = contentTypeForDownload(filename, contentType)
-
-  // Text/code/markdown files get a styled full-page viewer when opened in a
-  // browser (Accept: text/html). `?raw=1` serves the plain text (git-raw
-  // style) and `?dl=1` forces a download — both are what agents/curl hit, so
-  // programmatic clients (no text/html in Accept) always get the raw bytes.
-  const rawParam = c.req.query('raw') != null
-  const dlParam = c.req.query('dl') != null
-  const isText = isViewableText(filename, contentType)
-  const isPdf = isPdfFile(filename, contentType)
-  const wantsHtml = (c.req.header('accept') || '').includes('text/html')
-  if ((isText || isPdf) && wantsHtml && !rawParam && !dlParam) {
-    // `Vary: Accept` is essential: this URL returns HTML to browsers but raw
-    // bytes to `curl`/agents, so caches must key on Accept — otherwise a cached
-    // download variant gets replayed to a browser (shows up as a spurious
-    // download when clicking "View").
-    return c.html(viewerPage(id, filename, contentType), 200, {
-      'cache-control': 'public, max-age=300',
-      vary: 'Accept',
-      'content-security-policy': VIEWER_CSP,
-      'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer',
-    })
+  const upload = c.env.BUCKET.resumeMultipartUpload(`doc/${id}`, meta.uploadId!)
+  if (!(await withinStorageCap(c.env.QUOTA, size, cfg.maxTotalBytes))) {
+    await upload.abort()
+    return c.json(await storageFullBody(c.env.QUOTA, cfg.maxTotalBytes), 507)
   }
-
-  // When serving raw text, coerce the type to text/plain so a mislabelled
-  // .html/.svg upload can never execute as active content.
-  if (isText && rawParam) contentType = 'text/plain; charset=utf-8'
-
-  const inline = !dlParam && (shouldServeInline(contentType) || (isText && rawParam))
-
-  // Parse a single-range `Range: bytes=start-end` header so HTML5 <video> can
-  // seek without re-downloading. Suffix ranges are supported because some
-  // media clients probe tail metadata. Multi-range and malformed forms fall
-  // through to a full-body response.
-  const rangeHeader = c.req.header('range')
-  let rangeOpts: R2GetOptions['range'] | undefined
-  if (inline && rangeHeader) {
-    rangeOpts = parseSingleRange(rangeHeader) as R2GetOptions['range']
-  }
-
-  const obj = rangeOpts
-    ? await c.env.BUCKET.get(`doc/${id}`, { range: rangeOpts })
-    : await c.env.BUCKET.get(`doc/${id}`)
-  if (!obj) return c.notFound()
-
-  const headers = new Headers()
-  headers.set('content-type', contentType)
-  const disposition = inline ? 'inline' : 'attachment'
-  headers.set('content-disposition', `${disposition}; filename="${asciiFilename(filename)}"; filename*=UTF-8''${rfc5987Value(filename)}`)
-  headers.set('x-content-type-options', 'nosniff')
-  headers.set('cache-control', 'public, max-age=300, immutable')
-  headers.set('vary', 'Accept') // same URL varies HTML-viewer vs raw bytes by Accept
-  headers.set('access-control-allow-origin', '*') // let pulp (and any tool) fetch the raw bytes
-  // Raw bytes are attacker-controlled and served from this origin; a CSP that
-  // denies everything makes the response inert if a browser is ever coaxed into
-  // treating it as a document.
-  headers.set('content-security-policy', "default-src 'none'; sandbox")
-  if (inline) headers.set('accept-ranges', 'bytes')
-  if (obj.httpEtag) headers.set('etag', obj.httpEtag)
-
-  // 206 Partial Content when a Range was honoured.
-  if (rangeOpts && obj.range) {
-    const total = obj.size
-    const { start, length } = returnedRangeBounds(obj.range, total)
-    if (length <= 0 || start >= total) {
-      headers.set('content-range', `bytes */${total}`)
-      headers.delete('content-length')
-      return new Response(null, { status: 416, headers })
+  const uploadedAt = Date.now()
+  const expiresAt = uploadedAt + cfg.ttlMs
+  const charged = meta.dailyCharged !== false
+  if (charged) {
+    const quota = await chargeDailyTag(c.env.QUOTA, meta.uploaderTag!, size, cfg.dailyCount, cfg.dailyBytes)
+    if (!quota.ok) {
+      await upload.abort()
+      return c.json(quotaErrorBody(quota), 429)
     }
-    headers.set('content-range', `bytes ${start}-${start + length - 1}/${total}`)
-    headers.set('content-length', String(length))
-    return new Response(obj.body, { status: 206, headers })
   }
-
-  headers.set('content-length', String(obj.size))
-  return new Response(obj.body, { headers })
+  let storageCharged = false
+  try {
+    // A retry after a lost response finds the object already joined.
+    if (!(await c.env.BUCKET.head(`doc/${id}`))) await upload.complete(parts)
+    await addStorageUsed(c.env.QUOTA, size)
+    storageCharged = true
+    const { uploadId: _, parts: __, ...rest } = meta
+    await c.env.BUCKET.put(`meta/${id}.json`, JSON.stringify({
+      ...rest, ...mediaFacts(body.media), chargedSize: charged ? size : 0, uploadedAt, expiresAt, finalized: true,
+    } satisfies DocMeta), { httpMetadata: { contentType: 'application/json' } })
+    await rememberUpload(c.env.GONE, id, uploadedAt, expiresAt)
+  } catch (e) {
+    if (charged) await refundDaily(c.env.QUOTA, ip, size, uploadedAt, meta.uploaderTag, true)
+    if (storageCharged) await addStorageUsed(c.env.QUOTA, -size)
+    console.error('finalize_parts_failed', (e as Error).message)
+    return c.json({ error: 'finalize_failed', hint: 'Retry finalize with the same parts. If it fails again, upload the file again.' }, 502)
+  }
+  return c.json({ id, size, uploadedAt, expiresAt, finalized: true })
 }
+
+// One link for several uploads. Holding the ids is the permission, as with
+// every other share link. The list ends when its first file does.
+const COLLECTION_MAX = 100
+app.post('/api/collection', async (c) => {
+  const { success } = await c.env.UPLOAD_LIMITER.limit({ key: clientIp(c.req.raw) })
+  if (!success) return rateLimitedJson(c)
+  const body = await c.req.json<{ ids?: unknown }>().catch(() => ({ ids: undefined }))
+  const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map(String) : [])]
+  if (ids.length < 2 || ids.length > COLLECTION_MAX || !ids.every(isValidId)) {
+    return c.json({ error: 'bad_ids', hint: `Send {"ids": [...]} with 2 to ${COLLECTION_MAX} upload ids.` }, 400)
+  }
+  const cfg = readConfig(c.env)
+  const origin = c.env.PUBLIC_ORIGIN
+  const files = await Promise.all(ids.map(async (id) => {
+    const metaObj = await c.env.BUCKET.get(`meta/${id}.json`)
+    if (metaObj) {
+      const m = await metaObj.json<DocMeta>()
+      if (!m.finalized || m.collection) return undefined
+      const filename = sanitizeFilename(m.filename || id)
+      const url = docUrl(origin, id, filename)
+      return { id, filename, size: nonNegative(m.size), contentType: m.contentType || DEFAULT_DOC_CONTENT_TYPE, url, rawUrl: `${url}?raw=1`, expiresAt: nonNegative(m.expiresAt) }
+    }
+    const image = await findImage(c.env.BUCKET, id)
+    if (!image) return undefined
+    const url = `${origin}/i/${id}.${image.format}`
+    const at = Number(image.head.customMetadata?.uploadedAt) || Date.now()
+    return { id, filename: `${id}.${image.format}`, size: image.head.size, contentType: contentTypeFor(image.format), url, rawUrl: `${url}?raw=1`, expiresAt: at + cfg.ttlMs }
+  }))
+  const missing = ids.filter((_, i) => !files[i])
+  if (missing.length) return c.json({ error: 'not_found', missing, hint: 'These ids are not finished uploads.' }, 404)
+
+  const id = generateId(16)
+  const uploadedAt = Date.now()
+  const ends = files.map((f) => f!.expiresAt).filter((t) => t > 0)
+  const expiresAt = ends.length ? Math.min(...ends) : 0
+  const manifest = JSON.stringify({ files })
+  const size = new TextEncoder().encode(manifest).byteLength
+  await c.env.BUCKET.put(`doc/${id}`, manifest, { httpMetadata: { contentType: COLLECTION_TYPE } })
+  await c.env.BUCKET.put(`meta/${id}.json`, JSON.stringify({
+    filename: `${ids.length} files.json`, contentType: COLLECTION_TYPE, size, chargedSize: 0, uploadedAt, expiresAt,
+    finalized: true, uploaderTag: await hashIp(clientIp(c.req.raw)),
+    ownerTag: await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER)), collection: ids,
+  } satisfies DocMeta), { httpMetadata: { contentType: 'application/json' } })
+  await addStorageUsed(c.env.QUOTA, size)
+  await rememberUpload(c.env.GONE, id, uploadedAt, expiresAt)
+  return c.json({ id, url: `${origin}/c/${id}`, count: ids.length, size, uploadedAt, expiresAt })
+})
+
+registerShareRoutes(app)
 
 // Usage for the requester (their daily quota) + the shared storage cap. Used
 // by the UI's usage bars. Read-only — never charges anything.
@@ -966,7 +938,7 @@ async function listOwned(
         chargedSize: chargedDocSize(meta, 0),
         uploadedAt,
         expiresAt: nonNegative(meta.expiresAt),
-        url: docUrl(env.PUBLIC_ORIGIN, id, filename),
+        url: meta.collection ? `${env.PUBLIC_ORIGIN}/c/${id}` : docUrl(env.PUBLIC_ORIGIN, id, filename),
         refundsDaily: finalized && chargedDocSize(meta, 0) > 0 && refundsCallerToday(callerIpTag, uploadedAt, meta.uploaderTag),
       })
     }
@@ -1148,6 +1120,7 @@ app.get('/api/info/:id', async (c) => {
     // ownership) — never expose them.
     delete meta.uploaderTag
     delete meta.ownerTag
+    delete meta.uploadId
     return c.json({ id, kind: 'doc', ...meta })
   }
 
@@ -1170,6 +1143,7 @@ async function deleteUpload(
     await env.BUCKET.delete(found.key)
     await env.BUCKET.delete(`img/${id}.ocr.json`)
     await addStorageUsed(env.QUOTA, -size)
+    await rememberDelete(env.GONE, id, Number(found.head.customMetadata?.uploadedAt) || 0, Date.now())
     return { kind: 'image', format: found.format }
   }
 
@@ -1186,7 +1160,10 @@ async function deleteUpload(
   const finalizedSize = finalized ? nonNegative(meta?.size) : 0
   if (doc) await env.BUCKET.delete(`doc/${id}`)
   await env.BUCKET.delete(`pending/${id}`)
+  if (meta?.poster) await env.BUCKET.delete(`poster/${id}.jpg`)
+  if (meta?.uploadId) await env.BUCKET.resumeMultipartUpload(`doc/${id}`, meta.uploadId).abort().catch(() => undefined)
   await env.BUCKET.delete(`meta/${id}.json`)
+  if (finalized) await rememberDelete(env.GONE, id, uploadedAt, Date.now())
   // Only un-charge bytes the counter was actually charged (docs are charged
   // at /finalize). An un-finalized orphan never hit the counter.
   //
@@ -1258,13 +1235,19 @@ export class UploadLedger {
   }
 
   fetch(req: Request): Promise<Response> {
+    // Reading why a link ended changes nothing, so it does not wait in the queue.
+    const gone = /^\/internal\/gone\/([A-Za-z0-9]+)$/.exec(new URL(req.url).pathname)
+    if (gone) {
+      return recall(this.state.storage, gone[1]).then((t) => t ? Response.json(t) : new Response(null, { status: 404 }))
+    }
     const result = this.tail.then(async () => {
       if (new URL(req.url).pathname === '/internal/reconcile') {
         await reconcileStorage(this.counters, this.env.BUCKET)
         await pruneCounters(this.state.storage)
+        await pruneTombstones(this.state.storage, Date.now())
         return new Response(null, { status: 204 })
       }
-      return app.fetch(req, { ...this.env, QUOTA: this.counters }, this.state as unknown as ExecutionContext)
+      return app.fetch(req, { ...this.env, QUOTA: this.counters, GONE: this.state.storage }, this.state as unknown as ExecutionContext)
     })
     this.tail = result.catch(() => undefined)
     return result
@@ -1274,7 +1257,9 @@ export class UploadLedger {
 export default {
   fetch: async (req: Request, env: Bindings, ctx: ExecutionContext) => {
     const path = new URL(req.url).pathname
-    if (path === '/internal/reconcile') return new Response(null, { status: 404 })
+    if (path.startsWith('/internal/')) return new Response(null, { status: 404 })
+    // Parts carry no accounting: finalize does it. They stream to R2 directly.
+    if (req.method === 'PUT' && path.startsWith('/api/doc/part/')) return app.fetch(req, env, ctx)
     if ((req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') || path === '/api/usage' || path === '/api/mine') {
       // Receive the body before joining the ledger queue: one slow client must not stall
       // every other upload, finalize, delete and usage request. Oversized declared bodies

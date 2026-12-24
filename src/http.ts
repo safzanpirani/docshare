@@ -25,6 +25,7 @@ export const SAFE_INLINE_CONTENT_TYPES = new Set([
   'audio/wav',
   'audio/webm',
   'audio/x-wav',
+  'audio/opus',
   'video/mp4',
   'video/ogg',
   'video/quicktime',
@@ -32,10 +33,7 @@ export const SAFE_INLINE_CONTENT_TYPES = new Set([
   'video/x-m4v',
 ])
 
-// Extensions we render in the in-browser text viewer. Uploaded code/markdown
-// often arrives as application/octet-stream (browsers don't know the type), so
-// extension is the reliable signal. Deliberately excludes binary formats.
-// Extensions that mean "playable media" for the /w/ watch page. Uploads often
+// Extensions that mean "playable media" for the player. Uploads often
 // arrive as application/octet-stream (screen recorders, drag-drop from Finder),
 // so the extension is the reliable signal — same reasoning as TEXT_EXTENSIONS.
 export const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv', 'avi'])
@@ -49,15 +47,16 @@ export function mediaKind(filename: string, contentType: string): 'video' | 'aud
   return null
 }
 
+// Extensions shown as text. Deliberately excludes binary formats.
 export const TEXT_EXTENSIONS = new Set([
-  'txt', 'text', 'log', 'csv', 'tsv', 'md', 'markdown', 'mdx',
-  'json', 'jsonc', 'json5', 'geojson', 'ndjson', 'xml', 'yaml', 'yml',
+  'txt', 'text', 'log', 'out', 'err', 'csv', 'tsv', 'md', 'markdown', 'mdx', 'rst', 'srt', 'vtt', 'ass',
+  'json', 'jsonc', 'json5', 'geojson', 'ndjson', 'jsonl', 'ipynb', 'xml', 'plist', 'lock', 'yaml', 'yml',
   'toml', 'ini', 'cfg', 'conf', 'env', 'properties', 'editorconfig',
   'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts',
   'py', 'pyw', 'pyi', 'rb', 'go', 'rs', 'java', 'kt', 'kts', 'scala',
   'c', 'h', 'cpp', 'cc', 'cxx', 'hpp', 'hh', 'cs', 'php', 'swift',
   'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd', 'lua', 'pl', 'pm', 'r',
-  'sql', 'html', 'htm', 'css', 'scss', 'sass', 'less', 'vue', 'svelte',
+  'sql', 'nix', 'cu', 'cuh', 'glsl', 'wgsl', 'metal', 'hlsl', 'cmake', 'blood', 'html', 'htm', 'css', 'scss', 'sass', 'less', 'vue', 'svelte',
   'diff', 'patch', 'tex', 'dart', 'ex', 'exs', 'graphql', 'gql', 'proto',
   'dockerfile', 'makefile', 'gitignore', 'dockerignore', 'nim', 'zig', 'jl',
 ])
@@ -81,18 +80,19 @@ export function fileExt(filename: string): string {
   return base.slice(base.lastIndexOf('.') + 1)
 }
 
+// Types browsers play or show, for files whose uploader sent none or one of the
+// "x-" spellings that browsers refuse under nosniff.
+const TYPE_BY_EXTENSION: Record<string, string> = {
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', ogv: 'video/ogg', mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml',
+}
+
 export function contentTypeForDownload(filename: string, storedContentType: string): string {
-  return fileExt(filename) === 'apk' ? APK_CONTENT_TYPE : storedContentType
-}
-
-export function isViewableText(filename: string, contentType: string): boolean {
-  const ct = normalizeContentType(contentType)
-  if (ct.startsWith('text/') || ct === 'application/json' || ct === 'application/xml') return true
-  return TEXT_EXTENSIONS.has(fileExt(filename))
-}
-
-export function isPdfFile(filename: string, contentType: string): boolean {
-  return fileExt(filename) === 'pdf' || normalizeContentType(contentType) === 'application/pdf'
+  const ext = fileExt(filename)
+  if (ext === 'apk') return APK_CONTENT_TYPE
+  const generic = storedContentType === DEFAULT_DOC_CONTENT_TYPE || /\/x-|^text\/xml$/.test(storedContentType)
+  return generic && TYPE_BY_EXTENSION[ext] || storedContentType
 }
 
 export function htmlEscape(s: string): string {

@@ -44,16 +44,54 @@ export class MemoryR2 {
     return s ? objectFor(key, s) : null
   }
 
-  async get(key: string) {
+  gets: string[] = []
+
+  async get(key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) {
+    this.gets.push(key)
     const s = this.store.get(key)
     if (!s) return null
-    const text = new TextDecoder().decode(s.bytes)
+    const total = s.bytes.byteLength
+    const r = opts?.range
+    const start = r?.suffix !== undefined ? Math.max(0, total - r.suffix) : r?.offset ?? 0
+    if (r && start >= total) throw new Error('get: The requested range is not satisfiable (10039)')
+    const bytes = s.bytes.slice(start, r?.length !== undefined ? start + r.length : undefined)
+    const text = new TextDecoder().decode(bytes)
     return {
       ...objectFor(key, s),
-      body: s.bytes,
+      ...(r ? { range: { offset: start, length: bytes.byteLength } } : {}),
+      body: bytes,
       text: async () => text,
       json: async () => JSON.parse(text),
-      arrayBuffer: async () => s.bytes.buffer.slice(s.bytes.byteOffset, s.bytes.byteOffset + s.bytes.byteLength),
+      arrayBuffer: async () => bytes.buffer,
+    }
+  }
+
+  open = new Map<string, { key: string; contentType?: string; parts: Map<number, Uint8Array> }>()
+
+  async createMultipartUpload(key: string, opts?: { httpMetadata?: { contentType?: string } }) {
+    const uploadId = `up-${this.open.size + 1}`
+    this.open.set(uploadId, { key, contentType: opts?.httpMetadata?.contentType, parts: new Map() })
+    return { uploadId }
+  }
+
+  resumeMultipartUpload(key: string, uploadId: string) {
+    const job = () => {
+      const j = this.open.get(uploadId)
+      if (!j || j.key !== key) throw new Error('no such upload')
+      return j
+    }
+    return {
+      uploadPart: async (n: number, body: ReadableStream | Uint8Array) => {
+        job().parts.set(n, new Uint8Array(await new Response(body as BodyInit).arrayBuffer()))
+        return { partNumber: n, etag: `etag-${n}` }
+      },
+      complete: async (parts: Array<{ partNumber: number; etag: string }>) => {
+        const j = job()
+        if (parts.some((p) => p.etag !== `etag-${p.partNumber}` || !j.parts.has(p.partNumber))) throw new Error('bad part')
+        await this.put(key, await new Blob(parts.map((p) => j.parts.get(p.partNumber) as unknown as ArrayBuffer)).arrayBuffer(), { httpMetadata: { contentType: j.contentType } })
+        this.open.delete(uploadId)
+      },
+      abort: async () => { this.open.delete(uploadId) },
     }
   }
 

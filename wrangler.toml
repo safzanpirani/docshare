@@ -2,6 +2,16 @@ name = "docshare"
 main = "src/index.ts"
 compatibility_date = "2025-01-15"
 
+# The browser side: scripts and fonts under /_a/, built into dist/ before every
+# dev run and deploy. Cloudflare serves them without starting the Worker.
+[build]
+command = "node scripts/build.mjs"
+watch_dir = ["client", "src", "public"]
+
+[assets]
+directory = "dist"
+html_handling = "none"
+
 # Custom domain — bind docs.safzan.dev to this Worker.
 # Requires the safzan.dev zone to exist on this Cloudflare account.
 [[routes]]

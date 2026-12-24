@@ -4,8 +4,6 @@ import {
   clientIp,
   contentTypeForDownload,
   isForbiddenCrossOrigin,
-  isPdfFile,
-  isViewableText,
   normalizeContentType,
   parseSingleRange,
   returnedRangeBounds,
@@ -92,25 +90,6 @@ describe('shouldServeInline', () => {
     expect(shouldServeInline('text/html')).toBe(false)
     expect(shouldServeInline('application/xhtml+xml')).toBe(false)
     expect(shouldServeInline('application/javascript')).toBe(false)
-  })
-})
-
-describe('isViewableText / isPdfFile', () => {
-  it('detects text by content-type', () => {
-    expect(isViewableText('x', 'text/plain')).toBe(true)
-    expect(isViewableText('x', 'application/json')).toBe(true)
-  })
-
-  it('falls back to extension when the type is opaque', () => {
-    expect(isViewableText('main.rs', 'application/octet-stream')).toBe(true)
-    expect(isViewableText('Dockerfile', 'application/octet-stream')).toBe(true)
-    expect(isViewableText('photo.png', 'application/octet-stream')).toBe(false)
-  })
-
-  it('detects pdfs by either signal', () => {
-    expect(isPdfFile('a.pdf', 'application/octet-stream')).toBe(true)
-    expect(isPdfFile('a.bin', 'application/pdf')).toBe(true)
-    expect(isPdfFile('a.bin', 'application/octet-stream')).toBe(false)
   })
 })
 

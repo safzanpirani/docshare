@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import worker from '../src/index'
 import { makeEnv } from './app-fakes'
-import indexHtml from '../public/index.html'
 
 const IP = '1.2.3.4'
 const OTHER_IP = '5.6.7.8'
@@ -141,7 +140,7 @@ describe('delete', () => {
     const path = new URL(url).pathname
     const res = await call(path, { method: 'DELETE' })
     expect(await res.json()).toMatchObject({ deleted: true, kind: 'doc' })
-    expect((await call(path)).status).toBe(404)
+    expect((await call(path)).status).toBe(410)
     const usage = await (await call('/api/usage')).json() as { daily: { count: number } }
     expect(usage.daily.count).toBe(0)
   })
@@ -308,35 +307,6 @@ describe('exact upload admission', () => {
     await writer.write(new Uint8Array(10))
     await writer.close()
     expect((await slow).status).toBe(200)
-  })
-})
-
-describe('PNG image cap', () => {
-  it('reduces large PNG dimensions until the encoded bytes fit without changing format', async () => {
-    const source = indexHtml.match(/  async function toPngBlob\([\s\S]*?\n  }/)?.[0]
-    expect(source).toBeTruthy()
-    const draws: unknown[] = []
-    const dimensions: Array<[number, number]> = []
-    function canvas(width = 0, height = 0) {
-      return {
-        width, height,
-        toBlob(callback: (blob: { size: number; type: string }) => void, type: string) {
-          dimensions.push([this.width, this.height])
-          callback({ size: this.width * this.height * 4, type })
-        },
-        getContext() { return { drawImage: (original: unknown) => draws.push(original) } },
-      }
-    }
-    const original = canvas(4096, 4096)
-    const encode = new Function('document', 'MAX_IMAGE_BYTES', `${source}; return toPngBlob`)(
-      { createElement: () => canvas() }, 15 * 1024 * 1024,
-    )
-    const blob = await encode(original, original.width, original.height)
-    expect(blob.type).toBe('image/png')
-    expect(blob.size).toBeLessThanOrEqual(15 * 1024 * 1024)
-    expect(dimensions.length).toBeGreaterThan(1)
-    expect(draws.every((draw) => draw === original)).toBe(true)
-    expect(dimensions.every(([width, height]) => width >= 1 && height >= 1)).toBe(true)
   })
 })
 
