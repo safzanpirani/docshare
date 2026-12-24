@@ -3,7 +3,7 @@
 
 import type { Context, Hono } from 'hono'
 import { readConfig } from './config'
-import { COLLECTION_TYPE, docUrl, type Bindings, type DocMeta } from './env'
+import { docUrl, type Bindings, type DocMeta } from './env'
 import {
   DEFAULT_DOC_CONTENT_TYPE,
   asciiFilename,
@@ -21,7 +21,7 @@ import { contentTypeFor, parseImageKey } from './image'
 import { isTextKind, kindOf } from './kind'
 import { PAGE_VARY, wantsHtml, wantsPage } from './negotiate'
 import {
-  EMBED_BYTES, collectionPage, filePage, gonePage, goneText, pageCsp, previewCsp, rawCsp,
+  EMBED_BYTES, PREVIEW_PRELUDE, collectionPage, filePage, gonePage, goneText, pageCsp, previewCsp, rawCsp,
   type CollectionItem, type Gone, type SharedFile, type Site,
 } from './page'
 import { decodeStart } from './textbytes'
@@ -127,7 +127,7 @@ async function serveDoc(c: C) {
   }
   const filename = sanitizeFilename(meta.filename || id)
   let contentType = contentTypeForDownload(filename, normalizeContentType(meta.contentType || DEFAULT_DOC_CONTENT_TYPE))
-  if (contentType === COLLECTION_TYPE && !bytesOnly && wantsHtml(headers)) { drop(doc); return c.redirect(`/c/${id}`, 302) }
+  if (meta.collection && !bytesOnly && wantsHtml(headers)) { drop(doc); return c.redirect(`/c/${id}`, 302) }
   let kind = kindOf(filename, contentType)
   const page = !bytesOnly && wantsPage(headers, kind)
   const path = `/d/${id}/${encodeURIComponent(filename)}`
@@ -163,7 +163,15 @@ async function serveDoc(c: C) {
     if (headers.get('sec-fetch-dest') === 'document') { drop(doc); return c.redirect(path, 302) }
     const got = await doc!
     if ('unsatisfiable' in got || !got.obj) return goneResponse(c, id)
-    return new Response(got.obj.body, {
+    const { readable, writable } = new TransformStream()
+    const body = got.obj.body
+    c.executionCtx.waitUntil((async () => {
+      const writer = writable.getWriter()
+      await writer.write(new TextEncoder().encode(PREVIEW_PRELUDE))
+      writer.releaseLock()
+      await body.pipeTo(writable)
+    })().catch(() => undefined)) // the reader closed the tab
+    return new Response(readable, {
       headers: {
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': previewCsp(origin),

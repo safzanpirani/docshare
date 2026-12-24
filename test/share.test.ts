@@ -23,7 +23,7 @@ afterEach(() => vi.useRealTimers())
 function call(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers)
   headers.set('cf-connecting-ip', '1.2.3.4')
-  return worker.fetch(new Request(new URL(path, 'https://docs.example'), { ...init, headers }), env as never, {} as ExecutionContext)
+  return worker.fetch(new Request(new URL(path, 'https://docs.example'), { ...init, headers }), env as never, { waitUntil: (p: Promise<unknown>) => p } as unknown as ExecutionContext)
 }
 const json = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   call(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-owner-token': TOKEN, ...headers }, body: JSON.stringify(body) })
@@ -158,6 +158,7 @@ describe('uploaded bytes stay inert', () => {
     expect(frame).toContain('sandbox="allow-scripts')
     expect(frame).not.toContain('allow-same-origin')
     const res = await call(`${url}?preview=1`, { headers: { ...TAB, 'sec-fetch-dest': 'iframe' } })
+    expect(await res.text()).toMatch(/<\/script><script>1<\/script>$/)
     const d = directives(res.headers.get('content-security-policy')!)
     expect(d.sandbox).toContain('allow-scripts')
     expect(d.sandbox).not.toContain('allow-same-origin')
@@ -184,10 +185,10 @@ describe('uploaded bytes stay inert', () => {
 
 describe('text inside the page', () => {
   it('sends a small file whole and reads it once', async () => {
-    const { id, url } = await put('a.log', '\nfirst line is empty')
+    const { id, url } = await put('a.log', '\nfirst line is empty\r99%')
     bucket().gets.length = 0
     const page = await (await call(url, { headers: TAB })).text()
-    expect(page).toContain('<pre id="source">\n\nfirst line is empty</pre>')
+    expect(page).toContain('<pre id="source">\n\nfirst line is empty&#13;99%</pre>')
     expect(page).toContain('"complete":true')
     expect(bucket().gets.sort()).toEqual([`doc/${id}`, `meta/${id}.json`])
   })
@@ -304,6 +305,12 @@ describe('one link for several files', () => {
     expect(list.files.map((f) => f.url)).toEqual([a.url, b.url])
     const usage = await (await call('/api/usage')).json() as { daily: { count: number } }
     expect(usage.daily.count).toBe(2)
+  })
+
+  it('is not fooled by a file that claims to be a list', async () => {
+    const fake = await put('x.json', '{"files":[]}', 'application/vnd.docshare.collection+json')
+    expect(isPage(await call(fake.url, { headers: TAB }))).toBe(true)
+    expect((await call(`/c/${fake.id}`, { headers: TAB })).headers.get('location')).toBe(new URL(fake.url).pathname)
   })
 
   it('refuses ids that are not finished uploads', async () => {

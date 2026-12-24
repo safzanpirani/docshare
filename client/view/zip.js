@@ -97,7 +97,7 @@ export async function zip(cfg) {
     el('output', {}, `${fmtBytes(files.reduce((n, f) => n + f.size, 0))} unpacked`))
   $('tools').hidden = false
   paint()
-  $('stage').replaceChildren(list)
+  $('stage').replaceChildren(files.length ? list : el('p', { class: 'wait' }, 'This archive has no files in it.'))
 }
 
 async function open(cfg, f) {

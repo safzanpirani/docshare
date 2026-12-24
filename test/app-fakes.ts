@@ -27,10 +27,10 @@ export class MemoryR2 {
 
   async put(
     key: string,
-    value: ArrayBuffer | string,
+    value: ArrayBuffer | string | ReadableStream,
     opts?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> },
   ) {
-    const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value)
+    const bytes = new Uint8Array(await new Response(value).arrayBuffer())
     this.store.set(key, {
       bytes,
       contentType: opts?.httpMetadata?.contentType,
@@ -59,7 +59,7 @@ export class MemoryR2 {
     return {
       ...objectFor(key, s),
       ...(r ? { range: { offset: start, length: bytes.byteLength } } : {}),
-      body: bytes,
+      body: new Blob([bytes]).stream(),
       text: async () => text,
       json: async () => JSON.parse(text),
       arrayBuffer: async () => bytes.buffer,

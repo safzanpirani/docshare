@@ -30,7 +30,7 @@ export function video(cfg) {
     }
     if (v.videoWidth) { v.width = v.videoWidth; v.height = v.videoHeight }
   }
-  const broken = () => fallback('This browser cannot play this kind of video. It plays in VLC or QuickTime after downloading.')
+  const broken = () => fallback('This browser cannot play this video. Download it and try VLC or QuickTime.')
   if (v.error) return broken()
   v.addEventListener('error', broken)
   if (v.readyState) facts()

@@ -1,17 +1,30 @@
 # docshare
 
-seeshare + temporary file hosting, in one Worker. Paste / drop / pick anything →
-short URL → auto-deletes in 24h. Built for handing files to coding agents.
+Upload a file, get a link that works for 24 hours. A person who opens the link
+sees the file in a page made for its kind; `curl`, agents, `<video src>` and link
+previews get the bytes from the same link.
 
-- **Images** are re-encoded in the browser and posted through the Worker (small
-  payloads), with optional Gemini OCR — exactly like `seeshare`. Output format is
-  selectable: **WEBP** (default, lossy, small) or **PNG** (lossless encoding).
-  Oversized PNGs are downscaled until they fit the image cap.
-- **Any other file** (≤ 400 MB) is uploaded **straight to R2 via a presigned PUT
-  URL** (the bytes never pass through the Worker) and served back as a forced
-  download, so an LLM/agent can `curl` it.
-- **Folders** (dropped, or picked with "pick a folder") are zipped in the browser
-  and upload as one `<folder>.zip`. The CLI does the same for `docshare <dir>`.
+| File | What the page shows |
+|---|---|
+| video, audio | player with speed, frame steps, "Save frame"; waveform for audio |
+| images, SVG | fit and zoom, copy the picture |
+| PDF | pages with selectable text, large files loaded in parts |
+| Markdown | formatted, with the source one click away |
+| logs, code, text | numbered lines you can link to (`#L10-L20`), terminal colours, search, "Only matches"; a 300 MB log opens at once with its start and end |
+| CSV, JSON, diffs | sortable table, folding tree, changes per file |
+| HTML | the page itself in a sandboxed frame with an origin of its own |
+| zip, apk, jar | the list of files inside; one file can be opened or saved alone |
+| glb | the model in 3D |
+| anything else | name, type, size and a download button |
+
+- **Pictures** from the upload page become WebP (or PNG, or stay as they are:
+  Settings), with optional Gemini OCR. Animated GIFs and SVGs are never converted.
+- **Other files** (≤ 400 MB) upload in parts of 16 MB. A failed part is sent
+  again, and picking the same file again continues an upload that was cut off.
+- **Several files** dropped together also get one link for all of them (`/c/<id>`).
+- **Folders** are zipped in the browser and upload as one `<folder>.zip`. The CLI
+  does the same for `docshare <dir>`.
+- **A link that ended** says whether and when the file expired or was deleted.
 
 Deployed at **docs.safzan.dev** — independent of seeshare (`share.safzan.dev`):
 separate Worker, separate R2 bucket, separate bindings.
@@ -24,8 +37,8 @@ Upload any file ≤ 100 MB in one curl — response body is the download URL:
 curl -T myfile.pdf https://docs.safzan.dev/upload/myfile.pdf
 ```
 
-For files up to 400 MB, use the 3-step presigned flow (`/api/doc/presign` →
-PUT to R2 → `/api/doc/finalize`) — the skill below does this for you.
+For files up to 400 MB, upload in parts (`/api/doc/multipart` → `PUT
+/api/doc/part/:id/:n` → `/api/doc/finalize`) — the skill below does this for you.
 
 LLMs/agents can read the API spec at <https://docs.safzan.dev/llms.txt>
 ([llmstxt.org](https://llmstxt.org/) format).
@@ -60,23 +73,41 @@ export DOCSHARE_ENDPOINT=https://your.docshare.example
 
 ## Architecture
 
-- **Runtime:** single Cloudflare Worker (Hono)
+- **Runtime:** single Cloudflare Worker (Hono). Pages are rendered on the server
+  (`src/page.ts`); scripts and libraries (`client/`) are bundled by
+  `scripts/build.mjs` into `dist/_a` and served as static assets, which never start
+  the Worker. No page loads anything from a third party.
 - **Storage:** one R2 bucket `docshare`
   - `img/{id}.{webp,png}` — images, `img/{id}.ocr.json` — OCR sidecars
-  - `doc/{id}` — uploaded files (16-char id), `meta/{id}.json` — filename/type/size
+  - `doc/{id}` — uploaded files (16-char id), `meta/{id}.json` — filename/type/size,
+    `poster/{id}.jpg` — a still of a video, when the uploader sent one
   - `pending/{id}` — unconfirmed direct uploads; finalize copies an immutable
     snapshot to `doc/{id}` before the share URL becomes readable
-- **TTL:** R2 lifecycle rule deletes objects > 1 day old (see setup)
-- **Large uploads:** presigned S3 PUT direct to R2, bypassing the Worker's
-  ~100 MB request-body limit. Requires an R2 S3-API token.
+- **TTL:** the Worker refuses a file once its 24 hours are over; the R2 lifecycle
+  rule deletes objects > 1 day old (see setup)
+- **Large uploads:** an R2 multipart upload through the Worker. Parts stream to
+  `doc/{id}`, which stays unreadable until finalize joins them. The older
+  presigned S3 PUT (`/api/doc/presign`) still works and needs an R2 S3-API token.
+- **R2 operations per view:** a text page reads metadata and the first 256 KB (two
+  reads; it was three), other pages read the metadata only and then the file.
+  Listing a zip adds one or two small range reads, a waveform one more read.
+- **Ended links:** the ledger keeps two timestamps per upload (no name, no owner)
+  for 60 days, read only when a link no longer leads to a file.
 - **Abuse control:**
   - burst: Cloudflare rate-limit bindings (images 6/60s, docs 2/60s, OCR 3/60s)
   - sustained: one SQLite-backed Durable Object serializes admission, quota
     charges/refunds, deletes, and storage reconciliation. Daily caps count only
     completed documents and their actual bytes (10 docs/day, 1.5 GB/day).
-- **Security:** docs are always served `Content-Disposition: attachment` +
-  `X-Content-Type-Options: nosniff` so a malicious `.html`/`.svg` can't run on
-  this origin.
+- **Page or bytes** (`src/negotiate.ts`): `Sec-Fetch-Dest: document`, or
+  `text/html` in `Accept` where that header is missing, gets the page. Range
+  requests, media elements, `fetch`, bots that embed media, and agents that accept
+  `text/markdown` get the bytes. The page is `private`, both answers send `Vary`,
+  and `?raw=1` / `?dl=1` are always the file.
+- **Security:** uploaded bytes never run on this origin. Known media, images and
+  plain text are `inline`, the rest is `attachment`; everything carries `nosniff`
+  and a policy without scripts. Pages allow scripts from `/_a/` only, so an
+  uploaded `.js` cannot load there. HTML previews run under `sandbox` without
+  `allow-same-origin` and refuse to open as a tab.
 
 ## Setup
 
@@ -160,10 +191,10 @@ R2_ACCESS_KEY_ID="..."
 R2_SECRET_ACCESS_KEY="..."
 GEMINI_API_KEY="..."
 EOF
-npm run dev
+npm run dev -- --var PUBLIC_ORIGIN:http://localhost:8787
 ```
-Note: presigned upload talks to the real R2 S3 endpoint even in dev, so the
-bucket + token + CORS must exist for doc uploads to work locally.
+Everything works against local storage, except the older presigned upload, which
+talks to the real R2 S3 endpoint and needs the bucket, token and CORS.
 
 ## API
 
@@ -174,9 +205,14 @@ bucket + token + CORS must exist for doc uploads to work locally.
 | `GET /i/:id.{webp,png}` | streams an image |
 | `POST /api/ocr/:id` | OCR an image (cached); `ocr_disabled` if no Gemini key |
 | `PUT /upload/:filename` | one-shot upload ≤ 100 MB; bare URL back, or JSON `{ id, url, rawUrl, expiresAt, ... }` with `Accept: application/json` |
+| `POST /api/doc/multipart` | body as for presign → `{ id, uploadId, partSize, parts, downloadUrl, rawUrl, ... }` |
+| `PUT /api/doc/part/:id/:n` | one part (`x-upload-id` header, exact size) → `{ partNumber, etag }` |
+| `PUT /api/doc/poster/:id` | optional JPEG still of a video, before finalize (`x-upload-id` header) |
+| `POST /api/collection` | body `{ ids }` → `{ id, url, ... }`, one link for 2 to 100 uploads |
+| `GET /c/:id` | that link: a page for people, a JSON list for programs |
 | `POST /api/doc/presign` | body `{ filename, size, contentType, makeRoom? }` → `{ id, putUrl, downloadUrl, rawUrl, ... }` |
-| `POST /api/doc/finalize` | body `{ id }` — required; publishes immutable bytes and enforces actual-size quotas |
-| `GET /d/:id/:filename` | streams a doc as a forced download |
+| `POST /api/doc/finalize` | body `{ id, parts?, media? }` — required; `parts` for a part upload, `media: { width, height, duration }` for the page; publishes immutable bytes and enforces actual-size quotas |
+| `GET /d/:id/:filename` | the page for a browser tab, the bytes (with ranges) for everything else; `?raw=1` and `?dl=1` are always the bytes |
 | `GET /api/info/:id` | metadata for an image or doc |
 | `GET /api/mine` | uploads the caller can claim — see Ownership below |
 | `POST /api/delete` | body `{ id }` — deletes; the id is the capability |
@@ -233,9 +269,7 @@ see — and be able to delete — each other's uploads.
 cross-origin `Origin` header, so a page a user happens to visit cannot enumerate
 their uploads. Requests with no `Origin` (curl, agents) are unaffected.
 
-APK downloads use `application/vnd.android.package-archive`. All document
-downloads retain `Content-Disposition: attachment` and
-`X-Content-Type-Options: nosniff`.
+APK downloads use `application/vnd.android.package-archive`.
 
 ## Tunables (`wrangler.toml` `[vars]`)
 
@@ -244,7 +278,8 @@ The values actually deployed live in `wrangler.toml`.
 
 | Var | Default | What |
 |---|---|---|
-| `TTL_HOURS` | `24` | "expires at" shown to clients. **Actual delete is the R2 lifecycle rule** — keep in sync. |
+| `TTL_HOURS` | `24` | how long a link works. The R2 lifecycle rule deletes the bytes — keep in sync. |
+| `SITE_NAME` | `docshare` | the name on pages and link cards |
 | `MAX_UPLOAD_BYTES` | 15 MB | image cap, per encoded image; PNG is downscaled to fit |
 | `MAX_DOC_BYTES` | 100 MB | doc cap (deployed: 400 MB) |
 | `MAX_ADMIN_DOC_BYTES` | 5 GB | doc cap for requests carrying the admin key (R2 single-PUT ceiling) |
@@ -255,8 +290,9 @@ The values actually deployed live in `wrangler.toml`.
 ## Tests
 
 ```sh
+npm run build       # client/ → dist/_a and src/generated.ts; the others run it first
 npm run typecheck   # tsc --noEmit
-npm test            # vitest — quotas, storage counter, headers, ids, routes
+npm test            # vitest — quotas, storage counter, headers, ids, routes, pages
 npm run check       # both; this is what CI runs
 ```
 
@@ -273,9 +309,11 @@ without a Workers runtime or network.
   bind `Content-Length` to the declared size; changing it invalidates the URL.
   Finalize checks the actual R2 object size and the exact daily/storage counters,
   then publishes a snapshot that cannot be overwritten by the upload URL.
-  Pending bytes and metadata/OCR sidecars are not included in `MAX_TOTAL_BYTES`;
+  Pending bytes, unfinished parts and metadata/OCR/poster sidecars are not included in `MAX_TOTAL_BYTES`;
   abandoned or replayed staging uploads remain until the R2 lifecycle deletes
   them. The published-file cap is not a hard cap on physical R2 billing usage.
+- **Two files can start per minute.** Dropping more waits for the next minute
+  (`DOC_LIMITER`); converted pictures have their own limit of six.
 - **PNG resizing changes dimensions.** Encoding remains PNG, but large images
   are downscaled to fit 15 MB rather than rejected. Select WebP if preserving
   more pixels matters more than lossless encoding.
@@ -285,4 +323,4 @@ without a Workers runtime or network.
 
 ### Owner-only large uploads
 
-With the default `MAX_ADMIN_DOC_BYTES = 5000000000`, any authenticated admin upload (`DOCSHARE_ADMIN_KEY` or `~/.config/docshare/admin-key`, mode `0600`) can go up to 5,000,000,000 bytes (the R2 single-PUT ceiling). Passing `--force` (PowerShell: `-Force`) raises the ceiling to 5,000,000,000 bytes on instances whose `MAX_ADMIN_DOC_BYTES` is configured lower. Non-admin requests are rejected. Global storage capacity, expiry, and finalization size validation remain enforced. Files over 100 MB finalize via R2 server-side S3 `CopyObject`, and browser folder ZIP packing stays under classic 32-bit ZIP (< 4 GiB). Never put a real key in shell history.
+With the default `MAX_ADMIN_DOC_BYTES = 5000000000`, any authenticated admin upload (`DOCSHARE_ADMIN_KEY` or `~/.config/docshare/admin-key`, mode `0600`) can go up to 5,000,000,000 bytes (the R2 single-PUT ceiling). Passing `--force` (PowerShell: `-Force`) raises the ceiling to 5,000,000,000 bytes on instances whose `MAX_ADMIN_DOC_BYTES` is configured lower. Non-admin requests are rejected. Global storage capacity, expiry, and finalization size validation remain enforced. Presigned files over 100 MB finalize via R2 server-side S3 `CopyObject`, and browser folder ZIP packing stays under classic 32-bit ZIP (< 4 GiB). Never put a real key in shell history.

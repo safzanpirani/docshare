@@ -1,6 +1,6 @@
 ---
 name: docshare
-description: Upload local files, piped output, or images to a docshare instance (default https://docs.safzan.dev) and get a 24h share URL and a docshare://<id> address, then open an address, list, delete, or make room among your own uploads. Use when the user wants to share a local file with another LLM/agent, hand a build artifact / log / screenshot / document to a remote tool, or says "upload this", "give me a link to this file", "docshare it", "share this with the other agent". Also use when a docshare upload fails on a daily or storage limit, or the user wants to see or delete what they uploaded. Files up to 400 MB (5 GB with the owner admin key). The URL renders in a browser (markdown, code, PDF, media) and serves raw bytes to curl/agents.
+description: Upload local files, piped output, or images to a docshare instance (default https://docs.safzan.dev) and get a 24h share URL and a docshare://<id> address, then open an address, list, delete, or make room among your own uploads. Use when the user wants to share a local file with another LLM/agent, hand a build artifact / log / screenshot / document to a remote tool, or says "upload this", "give me a link to this file", "docshare it", "share this with the other agent". Also use when a docshare upload fails on a daily or storage limit, or the user wants to see or delete what they uploaded. Files up to 400 MB (5 GB with the owner admin key). One URL shows a person a page made for the file (video player, PDF, log viewer, table, zip contents) and serves raw bytes to curl/agents.
 ---
 
 # docshare
@@ -19,6 +19,7 @@ Windows the switches are PowerShell style (`-Json`, `-Raw`, `-MakeRoom`).
 ```bash
 docshare report.pdf                 # prints the share URL and its docshare://<id> address
 docshare a.log b.log c.png          # one URL per line, in order
+docshare --together a.mp4 b.mp4     # one link that shows all of them
 docshare ./build/                   # a directory uploads as build.zip
 some-cmd 2>&1 | docshare - -n build.log   # upload piped output
 docshare --raw notes.md             # URL with ?raw=1, for another agent to read
@@ -26,7 +27,7 @@ docshare --json dist.zip            # {"id","address","url","rawUrl","filename",
 docshare --make-room big.zip        # if a limit blocks it, delete your oldest uploads first
 
 docshare ls                         # your uploads: id, size, time left, name, URL, address
-docshare open docshare://<id>       # URL, name, size, expiry, live/expired (read only)
+docshare open docshare://<id>       # URL, name, size, expiry, live/expired (read only); --browser opens it
 docshare rm <address-url-or-id>...  # delete specific uploads
 docshare rm --all                   # delete every upload made with your token
 docshare usage                      # today's quota and service storage
@@ -36,10 +37,14 @@ docshare make-room 50000000 --dry-run   # what would be deleted to fit 50 MB
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$HOME\.claude\skills\docshare\upload.ps1" C:\path\to\file
 # same subcommands: ls, rm, usage, make-room (not open or addresses); switches: -Raw -Json -MakeRoom -Quiet -All -DryRun
-# piped input: use -Stdin -Name build.log (Windows PowerShell 5.1 rejects a bare '-')
+# no part upload, --together or --browser there yet; piped input: use -Stdin -Name build.log (Windows PowerShell 5.1 rejects a bare '-')
 ```
 
-Stdout carries only results (URLs or JSON). Progress and errors go to stderr.
+Stdout carries only results (URLs or JSON). Progress and errors go to stderr,
+with one closing line that says what a person sees at the link and until when.
+
+Files upload in parts. If the connection breaks for good, run the same command
+again: it continues where it stopped.
 
 Every upload has an address, `docshare://<id>`, to cite in notes, commits or
 messages. At a terminal the upload prints it beside the URL; when stdout is
@@ -58,16 +63,20 @@ too. A malformed address exits 64; an upload that is gone exits 66.
 
 ## Which URL to hand over
 
-- **A human** gets the plain URL. In a browser it renders Markdown and `.txt`,
-  syntax-highlights code, previews PDFs, and plays images, video, and audio.
+- **A human** gets the plain URL, for every kind of file, video included. It opens
+  a page with a player, the picture, the PDF, formatted Markdown, a log with
+  colours and search, a table, a JSON tree, a diff, an HTML preview, the contents
+  of a zip or apk, or a 3D model. Add `#L120` or `#L120-L140` to point at lines of
+  a text file. Do not hand a person the `?raw=1` URL.
 - **Another agent that should read the contents** gets the `--raw` URL
   (`?raw=1`), so it receives the text instead of the HTML viewer.
 - **A binary download**: append `?dl=1` to force a download in browsers.
   `.apk` files are served as `application/vnd.android.package-archive`, so
   Android installs them.
 
-curl and agents fetching the plain URL (no `text/html` in `Accept`) always get
-raw bytes, so the plain URL also works for programmatic fetches.
+curl, `<video src>` and agents fetching the plain URL always get the raw bytes,
+with Range support, so the plain URL also works for programmatic fetches. A
+link that ended answers 410 and says when the file expired or was deleted.
 
 Reply with **just the URL on its own line** so it can be copied. Mention the
 24 h expiry only if the user seems unaware of it.
@@ -151,6 +160,6 @@ curl -s -X DELETE -H "x-owner-token: $T" <share URL>  # delete
 curl -s -H "x-owner-token: $T" https://docs.safzan.dev/api/mine   # list
 ```
 
-Files over 100 MB use the three-step presigned flow
-(`/api/doc/presign` → PUT to R2 → `/api/doc/finalize`). The script always
-uses that flow. Errors are JSON `{"error": "<code>", "hint": "..."}`.
+Files over 100 MB go up in parts (`/api/doc/multipart` → `PUT
+/api/doc/part/<id>/<n>` → `/api/doc/finalize`). The script always uses that
+flow, and the older presigned one with servers that lack it. Errors are JSON `{"error": "<code>", "hint": "..."}`.

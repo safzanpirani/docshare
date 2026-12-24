@@ -19,9 +19,7 @@ curl -T myfile.pdf https://docs.safzan.dev/upload/myfile.pdf
 Response body is the download URL on stdout. Hand that URL to any tool — it
 streams the original file with the original filename.
 
-For files >100 MB, use the 3-step presigned flow (the Worker request body is
-capped at 100 MB on Cloudflare Free/Pro; direct-to-R2 presigned PUT bypasses
-that limit up to 400 MB).
+For files >100 MB, upload in parts (below), up to 400 MB.
 
 ## Agent skill
 
@@ -55,8 +53,11 @@ curl -sT big.zip -H "x-owner-token: $T" -H 'x-make-room: 1' \
   https://docs.safzan.dev/upload/big.zip
 ```
 
-Give a human the plain URL (it renders in a browser). Give another agent the
-`rawUrl` (`?raw=1`) when it should read the file contents.
+One URL serves both sides. A browser tab gets a page for that kind of file (video
+and audio player, picture, PDF, formatted Markdown, log with colours and search,
+table, JSON tree, diff, HTML preview, zip contents, 3D model). curl, agents,
+`<video src>` and downloads get the bytes, with Range support. Give another agent
+the `rawUrl` (`?raw=1`) when its fetch tool sends browser headers.
 
 ## Errors
 
@@ -71,6 +72,8 @@ matter:
 - `rate_limited` (429) — burst limit. Wait `retryAfter` seconds (also sent as
   `Retry-After`) and retry.
 - `too_large` (413) — includes `max`.
+- `expired` / `deleted` (410) — the link worked before; `at` is when it ended.
+  `not_found` (404) — no such file.
 - `cannot_make_room` (409) — your own uploads cannot free enough; nothing was
   deleted. Includes `shortfall`.
 
@@ -83,22 +86,32 @@ matter:
 - [POST /api/upload](https://docs.safzan.dev/api/upload) — image upload, body
   must be `image/webp` or `image/png` bytes (≤15 MB). Returns JSON `{id, url, format, uploadedAt,
   expiresAt, size}`.
-- [POST /api/doc/presign](https://docs.safzan.dev/api/doc/presign) — step 1 of
-  3 for large docs. Body: `{filename, size, contentType, makeRoom?}`. Returns
+- POST /api/doc/multipart — step 1 of 3 for large docs, in parts. Body:
+  `{filename, size, contentType, makeRoom?}`. Returns `{id, uploadId, partSize,
+  parts, downloadUrl, rawUrl, ...}`.
+- PUT /api/doc/part/:id/:n — step 2, for n = 1..parts, in any order, several at
+  once. Header `x-upload-id: <uploadId>`; body: exactly `partSize` bytes (the last
+  part: the rest). Returns `{partNumber, etag}`. Repeat a failed part freely.
+- PUT /api/doc/poster/:id — optional, before finalize: a JPEG still (≤512 KB) of a
+  video, header `x-upload-id`. Shown before playback and in link cards.
+- POST /api/collection — body `{ids: [...]}` (2 to 100 finished uploads). Returns
+  `{id, url, ...}`: one link (`/c/<id>`) that shows all of them; programs get JSON
+  `{files: [{filename, size, url, rawUrl, ...}], expiresAt}`.
+- [POST /api/doc/presign](https://docs.safzan.dev/api/doc/presign) — the older
+  step 1, one PUT straight to storage. Body: `{filename, size, contentType, makeRoom?}`. Returns
   `{id, putUrl, downloadUrl, rawUrl, uploadedAt, expiresAt, size}`. PUT the exact file
   bytes directly to `putUrl`, with Content-Length equal to `size` (curl and browsers
   set it for a file body). Presigning does not consume daily quota. Then finalize.
 - [POST /api/doc/finalize](https://docs.safzan.dev/api/doc/finalize) — required step 3.
-  Body: `{id}`. Publishes immutable bytes and charges their actual size against
+  Body: `{id}`, plus `parts: [{partNumber, etag}, ...]` after a part upload and
+  optionally `media: {width, height, duration}`. Publishes immutable bytes and charges their actual size against
   exact daily and published-storage quotas. A share URL is unreadable until this
   succeeds. Use the returned uploadedAt/expiresAt/size as the completed metadata.
-- [GET /d/:id/:filename](https://docs.safzan.dev/d/) — fetch a doc. Programmatic
-  clients (curl/agents, no `text/html` in `Accept`) get the raw bytes as a forced
-  download (`Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`).
-  Browsers get a rendered viewer: Markdown and `.txt` rendered, code/data
-  syntax-highlighted (Rendered⇄Source toggle), PDFs previewed inline, media
-  played inline. `?raw=1` forces raw text/bytes; `?dl=1` forces a download.
-  Response sends `Vary: Accept`.
+- [GET /d/:id/:filename](https://docs.safzan.dev/d/) — fetch a doc. A browser tab
+  (`Sec-Fetch-Dest: document`, or `text/html` in `Accept`) gets the page; every
+  other client gets the bytes, with Range support. `?raw=1` is always the bytes
+  (text as `text/plain`), `?dl=1` always a download. Lines of a text file can be
+  linked: `#L10` or `#L10-L20`.
 - [GET /i/:id.webp](https://docs.safzan.dev/i/) — fetch an image (`.webp` or `.png`).
 - [POST /api/ocr/:id](https://docs.safzan.dev/api/ocr/) — run OCR on an image
   (Gemini). Result cached server-side; second call on same image is free.
@@ -132,7 +145,7 @@ matter:
 - 400 MB max per doc (5 GB with the admin key); 15 MB max per image
 - 10 docs / 1.5 GB per IP per day (sustained); 2 doc uploads per 60 s (burst)
 - 6 image uploads per 60 s, 3 OCR calls per 60 s
-- All uploads auto-deleted after 24 h via R2 lifecycle rule
+- A link stops working 24 h after upload; the bytes are deleted after that
 
 ## What this is deliberately not
 

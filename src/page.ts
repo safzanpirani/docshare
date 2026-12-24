@@ -54,6 +54,10 @@ export function pageCsp(origin: string, kind: Kind | 'none' | 'collection'): str
   ].join('; ')
 }
 
+// A sandboxed page has no storage, and reading window.localStorage throws, which
+// stops many small apps before they draw. They get one that forgets.
+export const PREVIEW_PRELUDE = `<!doctype html><script>for(const k of ['localStorage','sessionStorage']){const m=new Map(),s={getItem:k=>m.has(k=String(k))?m.get(k):null,setItem(k,v){m.set(String(k),String(v))},removeItem(k){m.delete(String(k))},clear(){m.clear()},key:i=>[...m.keys()][i]??null,get length(){return m.size}};Object.defineProperty(window,k,{value:s})}document.currentScript.remove()</script>`
+
 // An uploaded HTML file, shown inside the page's frame. `sandbox` without
 // allow-same-origin gives it an origin of its own: its scripts run, but cannot
 // read this site's storage, pages or uploads. It may load what a web page
@@ -203,9 +207,9 @@ export function filePage(site: Site, f: SharedFile, embedded?: Embedded, now = D
     expiresAt: f.expiresAt, url: site.origin + f.path, path: f.path, complete: embedded?.complete ?? false,
   }).replace(/</g, '\\u003c')
   const text = isTextKind(f.kind)
-  // The leading newline is dropped by the parser, so it protects a file that
-  // starts with one.
-  const source = embedded ? `<pre id="source">\n${htmlEscape(embedded.text)}</pre>` : ''
+  // The parser drops a leading newline and turns a bare \r into a line break;
+  // the first is why one is added, the second would tear progress bars apart.
+  const source = embedded ? `<pre id="source">\n${htmlEscape(embedded.text).replace(/\r/g, '&#13;')}</pre>` : ''
   const facts = [
     leftFact(f.expiresAt, now),
     `<span>${fmtBytes(f.size)}</span>`,

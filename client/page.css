@@ -143,7 +143,7 @@ video[width] { width: 100%; object-fit: contain; }
 .hljs-comment, .hljs-quote, .hljs-doctag, .hljs-meta { color: var(--c); }
 .hljs-deletion { color: var(--del-ink); }
 .hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: 700; }
-.a1 { font-weight: 700; } .a2 { opacity: .65; } .a3 { font-style: italic; } .a4 { text-decoration: underline; } .a7 { filter: invert(1); } .a9 { text-decoration: line-through; }
+.a1 { font-weight: 700; } .a2 { opacity: .65; } .a3 { font-style: italic; } .a4 { text-decoration: underline; } .a7 { background: var(--ink); color: var(--bg); } .a9 { text-decoration: line-through; }
 .f0 { color: #6b7078; } .f1 { color: #c62f2f; } .f2 { color: #1d7a3c; } .f3 { color: #8f6400; } .f4 { color: #1a5fd0; } .f5 { color: #a1309a; } .f6 { color: #0b7285; } .f7 { color: var(--ink); }
 .b1 { background: #c62f2f33; } .b2 { background: #1d7a3c33; } .b3 { background: #b8860044; } .b4 { background: #1a5fd033; } .b5 { background: #a1309a33; } .b6 { background: #0b728533; } .b0, .b7 { background: var(--sunk); }
 @media (prefers-color-scheme: dark) {
