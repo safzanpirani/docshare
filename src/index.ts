@@ -814,7 +814,7 @@ app.post('/api/collection', async (c) => {
   const size = new TextEncoder().encode(manifest).byteLength
   await c.env.BUCKET.put(`doc/${id}`, manifest, { httpMetadata: { contentType: COLLECTION_TYPE } })
   await c.env.BUCKET.put(`meta/${id}.json`, JSON.stringify({
-    filename: `${ids.length} files.json`, contentType: COLLECTION_TYPE, size, chargedSize: 0, uploadedAt, expiresAt,
+    filename: `${ids.length} files`, contentType: COLLECTION_TYPE, size, chargedSize: 0, uploadedAt, expiresAt,
     finalized: true, uploaderTag: await hashIp(clientIp(c.req.raw)),
     ownerTag: await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER)), collection: ids,
   } satisfies DocMeta), { httpMetadata: { contentType: 'application/json' } })

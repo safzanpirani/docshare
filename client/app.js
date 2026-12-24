@@ -48,13 +48,13 @@ function loadRecent() {
 function saveRecent(items) { localStorage.setItem(KEYS.recent, JSON.stringify(items.slice(0, MAX_RECENT))); paintRecent() }
 const addRecent = (item) => saveRecent([item, ...loadRecent().filter((x) => x.id !== item.id)])
 const dropRecent = (id) => saveRecent(loadRecent().filter((x) => x.id !== id))
+const isCollection = (item) => item.url.includes('/c/')
 const nameOf = (item) => item.filename || (item.kind === 'image' ? 'Picture' : item.id)
 
 function thumb(item) {
   const name = item.filename || item.url
-  const isCollection = item.url.includes('/c/')
-  const isImage = item.kind === 'image' || (!isCollection && kindOf(name, item.contentType || '') === 'image' && item.size < 3e6)
-  const ext = isCollection ? `${item.count || ''}×` : (/\.([a-z0-9]{1,5})$/i.exec(name)?.[1] || 'file').toLowerCase()
+  const isImage = item.kind === 'image' || (!isCollection(item) && kindOf(name, item.contentType || '') === 'image' && item.size < 3e6)
+  const ext = isCollection(item) ? `${parseInt(nameOf(item)) || ''}×` : (/\.([a-z0-9]{1,5})$/i.exec(name)?.[1] || 'file').toLowerCase()
   const box = el('a', { class: 'thumb', href: item.url, tabIndex: -1, 'aria-hidden': 'true' })
   if (isImage) box.append(el('img', { src: `${new URL(item.url).pathname}?raw=1`, alt: '', loading: 'lazy', onerror: () => box.replaceChildren(ext) }))
   else box.append(ext)
@@ -83,11 +83,11 @@ function recentRow(item) {
   })
   const actions = [
     el('button', { class: 'btn wide', type: 'button', 'aria-label': `Copy link to ${nameOf(item)}`, onclick: () => copyText(item.url, 'Link copied') }, icon('copy'), el('span', {}, 'Copy link')),
-    iconButton('qr', 'QR code', () => showQr(item.url)), del,
+    iconButton('qr', 'QR code', () => showQr(item.url), { class: 'btn icon mouse' }), del,
   ]
   return el('li', { class: 'row' }, thumb(item),
     el('div', { class: 'what' }, el('a', { class: 'title', href: item.url, title: nameOf(item) }, nameOf(item)),
-      el('p', {}, `${fmtBytes(item.size || 0)} · ${uploaded} · `, left)),
+      el('p', {}, left, ` · ${isCollection(item) ? '' : `${fmtBytes(item.size || 0)} · `}${uploaded}`)),
     el('div', { class: 'do' }, actions))
 }
 function paintRecent() {

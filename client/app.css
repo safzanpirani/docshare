@@ -5,7 +5,7 @@
   border: 1.5px dashed var(--line); border-radius: 14px; background: var(--raised); text-align: center; }
 .drop .lead { font-size: 19px; line-height: 26px; font-weight: 550; text-wrap: balance; }
 .touch { display: none; }
-@media (hover: none) { .touch { display: inline; } .mouse { display: none; } }
+@media (hover: none) { .touch { display: inline; } .mouse, .btn.mouse { display: none; } }
 .drop .pick { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .drop .btn { height: 42px; padding: 0 18px; font-size: 15px; }
 .limits { color: var(--soft); font-size: 14px; }
