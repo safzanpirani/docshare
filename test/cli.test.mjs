@@ -55,3 +55,33 @@ test('CLI resumes only unchanged files, prints the finalized expiry, and falls b
   assert.equal((await run()).stdout, `${url}/d/example3/a.txt\n`)
   assert.deepEqual(uploads, [['old', 'session-example1'], ['new', 'session-example2'], ['new', undefined]])
 })
+
+test('CLI sends a still and the picture size with a video', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'clip.mp4')
+  await writeFile(file, '\0\0\0\x18ftypmp42\0\0\0\0mp42isom') // enough for file(1) to call it a video
+  await writeFile(join(dir, 'ffprobe'), '#!/bin/sh\nprintf "width=640\\nheight=360\\nduration=1.500000\\n"\n', { mode: 0o755 })
+  // The still is the time it was asked for: "ffmpeg -v error -ss <time> … <output>".
+  await writeFile(join(dir, 'ffmpeg'), '#!/bin/bash\nprintf "%s" "$4" >"${@: -1}"\n', { mode: 0o755 })
+  let still, media
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const send = (value) => res.end(JSON.stringify(value))
+    if (req.url === '/api/doc/multipart') return send({ id: 'example1', partSize: 16777216, parts: 1, uploadId: 'session', downloadUrl: `${url}/d/example1/clip.mp4`, expiresAt: 1000 })
+    if (req.url.startsWith('/api/doc/poster/')) still = body
+    if (req.url === '/api/doc/finalize') media = JSON.parse(body).media
+    return send({ etag: 'stored' })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const url = `http://127.0.0.1:${server.address().port}`
+  const { stdout } = await promisify(execFile)('bash', ['skills/docshare/upload.sh', file], {
+    env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, DOCSHARE_ENDPOINT: url, DOCSHARE_OWNER_TOKEN: 'test-owner-token-only' },
+    timeout: 10000,
+  })
+  assert.equal(stdout, `${url}/d/example1/clip.mp4\n`)
+  assert.equal(still, '0.5')
+  assert.deepEqual(media, { width: 640, height: 360, duration: 1.5 })
+})

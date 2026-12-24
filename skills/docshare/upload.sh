@@ -357,7 +357,8 @@ media_facts() { # media_facts <path> <mime>
   [ -n "$TMPPOSTER" ] || TMPPOSTER=$(mktemp -d "${TMPDIR:-/tmp}/docshare-poster.XXXXXX")
   rm -f "$TMPPOSTER/p.jpg"
   local at
-  at=$(awk "BEGIN{d=${d:-0}/3; print d<1?d:1}")
+  # macOS's awk needs the parentheses: without them it refuses the program.
+  at=$(awk "BEGIN{d=${d:-0}/3; print (d<1?d:1)}")
   ffmpeg -v error -ss "$at" -i "$1" -frames:v 1 -vf "scale='min(1280,iw)':-2" -q:v 5 -y "$TMPPOSTER/p.jpg" </dev/null 2>/dev/null || rm -f "$TMPPOSTER/p.jpg"
   if [ -s "$TMPPOSTER/p.jpg" ]; then
     curl --silent --max-time 30 -X PUT -H "@$job/upload-header" -H 'content-type: image/jpeg' --data-binary "@$TMPPOSTER/p.jpg" \
