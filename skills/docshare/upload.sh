@@ -35,9 +35,10 @@ usage() {
 usage: docshare [options] <file|dir|->...    upload files, print one URL and
                                              docshare://<id> address each;
                                              a directory uploads as <dir>.zip
-       docshare open <address|url|id> [--json]
+       docshare open <address|url|id> [--json] [--browser]
                                              show an upload's URL, name, size
-                                             and expiry (read only)
+                                             and expiry (read only); --browser
+                                             also opens it
        docshare ls [--json]                  list your uploads
        docshare rm <address|url|id>... | rm --all
                                              delete uploads
@@ -53,6 +54,7 @@ upload options:
                  filename, size, expiresAt
   --make-room    if a daily/storage cap blocks the upload, delete your oldest
                  uploads to fit it (reported on stderr)
+  --together     several files: print one link that shows them all
   -n, --name N   filename for stdin (-) uploads (default: stdin.txt)
   -q, --quiet    no progress output
 
@@ -63,6 +65,8 @@ environment:
   DOCSHARE_ADMIN_KEY    admin key for the instance owner (up to 5 GB, no
                         daily cap; default read from ~/.config/docshare/admin-key
                         if present)
+
+An upload that breaks off continues when you run the same command again.
 
 addresses:
   docshare://<id> names one upload (<id> is 8-32 letters and digits). An
@@ -166,8 +170,18 @@ owner_token() {
 HDRCFG=""
 TMPIN=""
 TMPZIP=""
-cleanup() { rm -f "$HDRCFG" "$TMPIN"; [ -z "$TMPZIP" ] || rm -rf "$TMPZIP"; }
+TMPPOSTER=""
+LANE_PIDS=""
+cleanup() {
+  [ -z "$LANE_PIDS" ] || kill $LANE_PIDS 2>/dev/null || true
+  rm -f "$HDRCFG" "$TMPIN"
+  [ -z "$TMPZIP" ] || rm -rf "$TMPZIP"
+  [ -z "$TMPPOSTER" ] || rm -rf "$TMPPOSTER"
+}
 trap cleanup EXIT
+# Without these, bash may leave the upload lanes running after it stops.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 admin_key() {
   if [ -n "${DOCSHARE_ADMIN_KEY:-}" ]; then printf '%s' "$DOCSHARE_ADMIN_KEY"; return; fi
@@ -256,8 +270,115 @@ mime_for() { # mime_for <path> <name>
   printf '%s' "$mime"
 }
 
+# ---------------------------------------------------------------- parts
+#
+# A file goes up in parts through the server, a few at a time. A dropped
+# connection repeats one part. What was sent is remembered under $UNFINISHED,
+# so running the same command again continues where the last one stopped.
+
+UNFINISHED="${XDG_STATE_HOME:-$HOME/.local/state}/docshare/unfinished"
+LANES=4
+PART_TRIES=6
+
+# The same file, unchanged, on the same server.
+job_dir() { # job_dir <path> <name> <size>
+  local stamp
+  stamp=$(stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0)
+  printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s|%s|%s' "$ENDPOINT" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
+}
+
+send_part() { # send_part <n> — uses the variables of send_parts
+  local n=$1 try out code
+  for (( try = 1; try <= PART_TRIES; try++ )); do
+    out=$(dd if="$path" bs=1048576 skip=$(( (n - 1) * partsize / 1048576 )) count=$(( partsize / 1048576 )) 2>/dev/null \
+      | curl --silent --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time 1800 -X PUT \
+        -H "x-upload-id: $uploadid" -H 'content-type: application/octet-stream' -H 'expect:' \
+        --data-binary @- -w '\n%{http_code}' "$ENDPOINT/api/doc/part/$id/$n") || out=$'\n0'
+    code=${out##*$'\n'}
+    if [ "$code" = 200 ]; then
+      out=$(json_field "$out" etag)
+      if [ -n "$out" ]; then printf '%s' "$out" >"$sent/$n.tmp" && mv "$sent/$n.tmp" "$sent/$n"; return 0; fi
+    fi
+    # The server does not know this upload, or refuses the part: no retry helps.
+    case "$code" in 400|404) echo "$code" >"$sent/failed"; return 1 ;; esac
+    [ ! -e "$sent/failed" ] && kill -0 $$ 2>/dev/null || return 1
+    [ "$try" = "$PART_TRIES" ] || sleep $(( try < 5 ? 1 << (try - 1) : 15 ))
+  done
+  echo network >"$sent/failed"
+  return 1
+}
+
+send_parts() { # sends every part that is not in $sent yet
+  local lane n pid done_parts last=-1
+  mkdir -p "$sent"
+  rm -f "$sent/failed"
+  for (( lane = 1; lane <= LANES && lane <= parts; lane++ )); do
+    ( trap - EXIT
+      for (( n = lane; n <= parts; n += LANES )); do
+        kill -0 $$ 2>/dev/null || exit 1 # the command itself was stopped
+        [ -s "$sent/$n" ] || { [ ! -e "$sent/failed" ] && send_part "$n"; } || exit 1
+      done ) &
+    LANE_PIDS="$LANE_PIDS $!"
+  done
+  if [ "$QUIET" = 0 ] && [ -t 2 ] && [ "$parts" -gt 1 ]; then
+    while kill -0 $LANE_PIDS 2>/dev/null; do
+      done_parts=$(find "$sent" -type f -name '[0-9]*' ! -name '*.tmp' | wc -l | tr -d ' ')
+      [ "$done_parts" = "$last" ] || printf '\rUploading %s: %d%%' "$name" $(( done_parts * 100 / parts )) >&2
+      last=$done_parts
+      sleep 1
+    done
+    printf '\r\033[K' >&2
+  fi
+  for pid in $LANE_PIDS; do wait "$pid" || true; done
+  LANE_PIDS=""
+  [ ! -e "$sent/failed" ]
+}
+
+# A still and the picture size, when ffmpeg is around: the page then opens with
+# a picture and the right shape, and chat apps show a card.
+MEDIA=""
+media_facts() { # media_facts <path> <mime>
+  MEDIA=""
+  local facts w h d turn
+  case "$2" in video/*|image/*) ;; *) return 0 ;; esac
+  command -v ffprobe >/dev/null || return 0
+  facts=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height:stream_side_data=rotation:format=duration -of default=nw=1 "$1" 2>/dev/null </dev/null) || return 0
+  w=$(printf '%s\n' "$facts" | sed -n 's/^width=\([0-9]*\)$/\1/p' | head -n1)
+  h=$(printf '%s\n' "$facts" | sed -n 's/^height=\([0-9]*\)$/\1/p' | head -n1)
+  d=$(printf '%s\n' "$facts" | sed -n 's/^duration=\([0-9.]*\)$/\1/p' | head -n1)
+  turn=$(printf '%s\n' "$facts" | sed -n 's/^rotation=-*\([0-9]*\).*$/\1/p' | head -n1)
+  [ -n "$w" ] && [ -n "$h" ] || return 0
+  case "$turn" in 90|270) local t=$w; w=$h; h=$t ;; esac
+  case "$2" in image/*) MEDIA=",\"media\":{\"width\":$w,\"height\":$h}"; return 0 ;; esac
+  MEDIA=",\"media\":{\"width\":$w,\"height\":$h,\"duration\":${d:-0}}"
+  command -v ffmpeg >/dev/null || return 0
+  [ -n "$TMPPOSTER" ] || TMPPOSTER=$(mktemp -d "${TMPDIR:-/tmp}/docshare-poster.XXXXXX")
+  rm -f "$TMPPOSTER/p.jpg"
+  local at
+  at=$(awk "BEGIN{d=${d:-0}/3; print d<1?d:1}")
+  ffmpeg -v error -ss "$at" -i "$1" -frames:v 1 -vf "scale='min(1280,iw)':-2" -q:v 5 -y "$TMPPOSTER/p.jpg" </dev/null 2>/dev/null || rm -f "$TMPPOSTER/p.jpg"
+  if [ -s "$TMPPOSTER/p.jpg" ]; then
+    curl --silent --max-time 30 -X PUT -H "x-upload-id: $uploadid" -H 'content-type: image/jpeg' --data-binary "@$TMPPOSTER/p.jpg" \
+      --output /dev/null "$ENDPOINT/api/doc/poster/$id" || true
+  fi
+}
+
+# What a person sees at the link, for the line after it.
+viewer_for() { # viewer_for <name> <mime>
+  local ext
+  ext=$(printf '%s' "${1##*.}" | tr '[:upper:]' '[:lower:]')
+  case "$ext" in
+    md|markdown) echo 'a formatted page' ;; csv|tsv) echo 'a table' ;; json) echo 'a tree they can fold' ;; diff|patch) echo 'the changes, file by file' ;;
+    html|htm) echo 'the page, safely boxed' ;; pdf) echo 'the pages' ;; zip|jar|apk|ipa) echo 'the list of files inside' ;; glb) echo 'the model in 3D' ;;
+    log) echo 'the log with colours and search' ;;
+    *) case "$2" in video/*) echo 'a video player' ;; audio/*) echo 'an audio player' ;; image/*) echo 'the picture' ;; text/*|application/json|application/xml) echo 'the text' ;; *) echo 'a download button' ;; esac ;;
+  esac
+}
+
+UPLOADED=()
 upload_one() { # upload_one <path> <name>
   local path=$1 name=$2 size mime body id puturl dlurl progress attempt waited=0
+  local route=/api/doc/multipart uploadid="" partsize=0 parts=0 job="" sent="" resumed=0
   size=$(wc -c <"$path" | tr -d ' ')
   [ "$size" -gt 0 ] || die "$name: file is empty" 65
   mime=$(mime_for "$path" "$name")
@@ -267,9 +388,21 @@ upload_one() { # upload_one <path> <name>
   [ "$MAKE_ROOM" = 1 ] && body="$body,\"makeRoom\":true"
   [ "${FORCE:-0}" = 1 ] && body="$body,\"force\":true"
   body="$body}"
-  while :; do
-    say "Preparing $name ($(human_size "$size"))"
-    api POST /api/doc/presign "$body"
+  job=$(job_dir "$path" "$name" "$size")
+  # Unfinished uploads end with their 24 hours; so does the memory of them.
+  [ ! -d "$UNFINISHED" ] || find "$UNFINISHED" -mindepth 1 -maxdepth 1 -type d -mmin +1200 -exec rm -rf {} + 2>/dev/null || true
+  if [ -s "$job/begin" ]; then
+    STATUS=200; BODY=$(cat "$job/begin"); resumed=1
+    say "Continuing $name ($(human_size "$size"))"
+  fi
+  while [ "$resumed" = 0 ]; do
+    [ "$route" = /api/doc/presign ] || say "Preparing $name ($(human_size "$size"))"
+    api POST "$route" "$body"
+    # Servers from before part uploads: one PUT straight to storage.
+    if [ "$route" = /api/doc/multipart ] && [ -z "$(json_field "$BODY" uploadId)" ] && { [ "$STATUS" = 404 ] || [ "$STATUS" = 405 ]; }; then
+      route=/api/doc/presign
+      continue
+    fi
     # The burst limit is two uploads a minute; wait it out rather than fail a
     # multi-file run halfway.
     if [ "$STATUS" = 429 ] && [ "$(json_field "$BODY" error)" = rate_limited ] && [ "$waited" -lt 3 ]; then
@@ -288,36 +421,69 @@ upload_one() { # upload_one <path> <name>
   id=$(json_field "$BODY" id)
   puturl=$(json_field "$BODY" putUrl)
   dlurl=$(json_field "$BODY" downloadUrl)
-  [ -n "$id" ] && [ -n "$puturl" ] && [ -n "$dlurl" ] || die "$name: presign returned incomplete upload metadata" "$EX_SERVER"
-  local presigned=$BODY
+  uploadid=$(json_field "$BODY" uploadId)
+  [ -n "$id" ] && [ -n "$puturl$uploadid" ] && [ -n "$dlurl" ] || die "$name: the server returned incomplete upload metadata" "$EX_SERVER"
+  local presigned=$BODY final="{\"id\":\"$id\"}"
 
-  # 2) PUT the bytes straight to R2. curl streams the file. A stalled transfer
-  # fails within 60 s; every attempt has a 30 min ceiling.
-  progress=(--silent)
-  [ "$QUIET" = 1 ] || [ ! -t 2 ] || progress=(--progress-bar)
-  for attempt in 1 2 3; do
-    say "Uploading $name, attempt $attempt/3"
-    # The signed URL is a temporary credential: feed it through stdin, not argv.
-    if printf 'url = "%s"\n' "$puturl" | curl --config - --fail --show-error "${progress[@]}" \
-      --connect-timeout 20 --max-time 1800 --speed-limit 1024 --speed-time 60 -X PUT \
-      -H "content-type: $mime" --data-binary "@$path" --output /dev/null; then
-      break
+  if [ -n "$uploadid" ]; then
+    partsize=$(json_field "$BODY" partSize)
+    parts=$(json_field "$BODY" parts)
+    ( umask 077; mkdir -p "$job"; printf '%s' "$BODY" >"$job/begin" )
+    # Named after the upload, so nothing left from an earlier one can mix in.
+    sent="$job/$id"
+    say "Uploading $name"
+    if ! send_parts; then
+      local why n
+      why=$(cat "$sent/failed")
+      if [ "$why" != network ]; then
+        rm -rf "$job"
+        # The server forgot an upload from an earlier run: begin again, once.
+        if [ "$resumed" = 1 ]; then say "Starting over"; upload_one "$path" "$name"; return; fi
+        die "$name: the server refused part of the file (HTTP $why); run the command again" "$EX_SERVER"
+      fi
+      die "$name: the connection failed; run the same command again to continue where it stopped" "$EX_SERVER"
     fi
-    [ "$attempt" -lt 3 ] || die "$name: upload failed after 3 attempts; not finalized" "$EX_SERVER"
-    say "Upload interrupted; retrying in 2 seconds"
-    sleep 2
-  done
+    media_facts "$path" "$mime"
+    final="{\"id\":\"$id\"$MEDIA,\"parts\":["
+    for (( n = 1; n <= parts; n++ )); do
+      [ "$n" = 1 ] || final="$final,"
+      final="$final{\"partNumber\":$n,\"etag\":$(json_str "$(cat "$sent/$n")")}"
+    done
+    final="$final]}"
+  else
+
+    # Older servers: PUT the bytes straight to R2. curl streams the file. A stalled transfer
+    # fails within 60 s; every attempt has a 30 min ceiling.
+    progress=(--silent)
+    [ "$QUIET" = 1 ] || [ ! -t 2 ] || progress=(--progress-bar)
+    for attempt in 1 2 3; do
+      say "Uploading $name, attempt $attempt/3"
+      # The signed URL is a temporary credential: feed it through stdin, not argv.
+      if printf 'url = "%s"\n' "$puturl" | curl --config - --fail --show-error "${progress[@]}" \
+        --connect-timeout 20 --max-time 1800 --speed-limit 1024 --speed-time 60 -X PUT \
+        -H "content-type: $mime" --data-binary "@$path" --output /dev/null; then
+        break
+      fi
+      [ "$attempt" -lt 3 ] || die "$name: upload failed after 3 attempts; not finalized" "$EX_SERVER"
+      say "Upload interrupted; retrying in 2 seconds"
+      sleep 2
+    done
+  fi
 
   # 3) finalize — publishes immutable bytes and charges actual-size quotas.
   # Multi-GB R2 server-side copies can outlive the edge response window (502/524);
   # finalize is idempotent once published, so retry once on 5xx.
   say "Finalizing $name"
-  api POST /api/doc/finalize "{\"id\":\"$id\"}"
-  if [ "$STATUS" = 502 ] || [ "$STATUS" = 504 ] || [ "$STATUS" = 524 ]; then
-    say "Finalize timed out at edge (HTTP $STATUS); checking completion"
-    api POST /api/doc/finalize "{\"id\":\"$id\"}"
+  api POST /api/doc/finalize "$final"
+  if [ "$STATUS" = 0 ] || [ "$STATUS" = 502 ] || [ "$STATUS" = 504 ] || [ "$STATUS" = 524 ]; then
+    say "Finalize got no answer (HTTP $STATUS); checking completion"
+    api POST /api/doc/finalize "$final"
   fi
+  # Refused for good (a cap, a vanished upload): the parts are of no use then.
+  case "$STATUS" in 2*|4*|507) rm -rf "$job" ;; esac
   ok || fail_response "$name: finalize"
+  UPLOADED+=("$id")
+  [ "$TOGETHER" = 0 ] || return 0
   local address url
   address=$(address_of "$id")
   if [ "$JSON" = 1 ]; then
@@ -336,6 +502,28 @@ upload_one() { # upload_one <path> <name>
     echo "$url"
     say "$address"
   fi
+  [ "$RAW" = 1 ] || say "In a browser this link shows $(viewer_for "$name" "$mime"); programs get the file. $(until_clock "$(json_field "$BODY" expiresAt)")"
+}
+
+# "Until Sat 26 Dec, 01:30 IST."
+until_clock() {
+  local secs=$(( ${1:-0} / 1000 ))
+  [ "$secs" -gt 0 ] || return 0
+  printf 'Until %s.' "$(date -r "$secs" '+%a %-d %b, %H:%M %Z' 2>/dev/null || date -d "@$secs" '+%a %-d %b, %H:%M %Z')"
+}
+
+# --together: one link for everything this command uploaded.
+print_collection() {
+  local ids url
+  ids=$(printf '"%s",' "${UPLOADED[@]}")
+  api POST /api/collection "{\"ids\":[${ids%,}]}"
+  if [ "$STATUS" = 429 ]; then sleep 60; api POST /api/collection "{\"ids\":[${ids%,}]}"; fi
+  ok || fail_response "one link for ${#UPLOADED[@]} files"
+  if [ "$JSON" = 1 ]; then printf '%s\n' "$BODY" | sed -E 's/"id":"([A-Za-z0-9]+)"/"id":"\1","address":"docshare:\/\/\1"/'; return; fi
+  url=$(json_field "$BODY" url)
+  echo "$url"
+  say "$(address_of "$(json_field "$BODY" id)")"
+  say "In a browser this link shows all ${#UPLOADED[@]} files; programs get a JSON list. $(until_clock "$(json_field "$BODY" expiresAt)")"
 }
 
 # zip_dir <dir> — zip a directory into $TMPZIP and print the zip's path. The
@@ -372,6 +560,7 @@ cmd_upload() {
       --raw) RAW=1 ;;
       --json) JSON=1 ;;
       --make-room) MAKE_ROOM=1 ;;
+      --together) TOGETHER=1 ;;
       -q|--quiet) QUIET=1 ;;
       -n|--name) [ $# -ge 2 ] || die "--name needs a value" "$EX_USAGE"; name=$2; shift ;;
       --name=*) name=${1#--name=} ;;
@@ -384,6 +573,7 @@ cmd_upload() {
     shift
   done
   [ ${#files[@]} -gt 0 ] || { usage >&2; exit "$EX_USAGE"; }
+  [ ${#files[@]} -gt 1 ] || TOGETHER=0
   for arg in "${files[@]}"; do
     [ "$arg" = - ] || [ -f "$arg" ] || [ -d "$arg" ] || die "no such file: $arg" "$EX_NOINPUT"
   done
@@ -402,6 +592,7 @@ cmd_upload() {
       upload_one "$arg" "$(basename "$arg")"
     fi
   done
+  [ "$TOGETHER" = 0 ] || print_collection
 }
 
 # ---------------------------------------------------------------- manage
@@ -446,6 +637,8 @@ id_from() {
         || die "malformed address: $ref (expected docshare://<id>, where <id> is 8-32 letters and digits)" "$EX_USAGE"
       printf '%s' "$id"; return ;;
     *"/d/"*) id=${ref#*/d/}; id=${id%%[/?#]*} ;;
+    *"/c/"*) id=${ref#*/c/}; id=${id%%[/?#]*} ;;
+    *"/w/"*) id=${ref#*/w/}; id=${id%%[/?#]*} ;;
     *"/i/"*) id=${ref#*/i/}; id=${id%%.*} ;;
     *) id=$ref ;;
   esac
@@ -456,10 +649,11 @@ id_from() {
 # Read only: resolve an upload to its share URL and show what the server knows
 # about it (GET /api/info/<id>). Never writes.
 cmd_open() {
-  local json=0 ref="" id address kind format filename url size expires status secs when
+  local json=0 browser=0 ref="" id address kind format filename url size expires status secs when
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1 ;;
+      --browser) browser=1 ;;
       -h|--help) usage; exit 0 ;;
       -*) die "unknown open option: $1" "$EX_USAGE" ;;
       *) [ -z "$ref" ] || die "open takes one address, got another: $1" "$EX_USAGE"; ref=$1 ;;
@@ -484,6 +678,7 @@ cmd_open() {
     filename=$(json_field "$BODY" filename)
     [ -n "$filename" ] || filename=$id
     url="$ENDPOINT/d/$id/$(uri_encode "$filename")"
+    case "$BODY" in *'"collection":['*) url="$ENDPOINT/c/$id" ;; esac
   fi
   secs=$(( ${expires:-0} / 1000 ))
   if [ "$kind" != image ] && [ "$(json_field "$BODY" finalized)" != true ]; then status=incomplete
@@ -503,6 +698,9 @@ cmd_open() {
     expired) printf 'status   expired %s; the server deletes it shortly\n' "$when" ;;
     incomplete) printf 'status   incomplete: the upload was never finalized\n' ;;
   esac
+  if [ "$browser" = 1 ]; then
+    if command -v open >/dev/null; then open "$url"; elif command -v xdg-open >/dev/null; then xdg-open "$url"; else die "no browser command found" "$EX_UNAVAILABLE"; fi
+  fi
 }
 
 cmd_rm() {
@@ -595,6 +793,7 @@ RAW=0
 JSON=0
 MAKE_ROOM=0
 QUIET=0
+TOGETHER=0
 
 [ $# -gt 0 ] || { usage >&2; exit "$EX_USAGE"; }
 case "$1" in
