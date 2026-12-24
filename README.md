@@ -17,7 +17,7 @@ previews get the bytes from the same link.
 | glb | the model in 3D |
 | anything else | name, type, size and a download button |
 
-- **Pictures** from the upload page become WebP (or PNG, or stay as they are:
+- **Pictures** from the upload page become WebP (or PNG:
   Settings), with optional Gemini OCR. Animated GIFs and SVGs are never converted.
 - **Other files** (≤ 400 MB) upload in parts of 16 MB. A failed part is sent
   again, and picking the same file again continues an upload that was cut off.
@@ -161,6 +161,9 @@ npx wrangler secret put GEMINI_API_KEY
 ```sh
 npm run deploy
 ```
+
+On max, where wrangler is not signed in, `scripts/deploy-via-air.sh` bundles here and
+uploads from the MacBook Air. It refuses uncommitted changes.
 The `docs.safzan.dev` custom-domain bind needs the `safzan.dev` zone on this
 Cloudflare account (it already serves `share.safzan.dev`).
 
