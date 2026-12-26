@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -156,6 +156,34 @@ test('CLI leaves a file alone while another command sends it, and takes over fro
     release()
   }
   assert.equal(seen.begun, 3)
+})
+
+test('CLI sends a file whose permissions or tags change on the way, but not one whose content does', async (t) => {
+  let onPart, broken = false
+  const { file, url, seen, start } = await setup(t, async ({ url, send }) => {
+    if (url.startsWith('/api/doc/part/')) await onPart?.()
+    if (!broken || url !== '/api/doc/finalize') return false
+    send({ error: 'interrupted' }, 500)
+    return true
+  })
+  onPart = () => chmod(file, 0o600)
+  assert.equal((await start(file)).stdout, `${url}/d/example1/a.txt\n`)
+
+  // Between two runs.
+  onPart = undefined
+  broken = true
+  await assert.rejects(start(file), { code: 2 })
+  await chmod(file, 0o644)
+  broken = false
+  const next = await start(file)
+  assert.match(next.stderr, /Continuing/)
+  assert.equal(next.stdout, `${url}/d/example2/a.txt\n`)
+  assert.deepEqual([seen.begun, seen.sent], [2, 2])
+
+  // Rewritten with the same size and modification time.
+  await utimes(file, 1000, 1000)
+  onPart = async () => { await writeFile(file, 'world'); await utimes(file, 1000, 1000) }
+  await assert.rejects(start(file), (e) => e.code === 2 && /file changed during upload/.test(e.stderr))
 })
 
 test('CLI says when it cannot save its progress, and continues once it can', async (t) => {

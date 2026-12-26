@@ -294,10 +294,14 @@ job_dir() { # job_dir <path> <name> <size>
     return
   fi
   # Seconds alone miss a same-size rewrite. Follow symlinks and include file
-  # identity and high-resolution change time even when mtime was preserved.
-  stamp=$(stat -Lc '%d:%i:%s:%y:%z' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm:%Fc' "$1") || return 1
+  # identity. For a rewrite that kept the modification time see same_parts.
+  stamp=$(stat -Lc '%d:%i:%s:%y' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm' "$1") || return 1
   printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s|%s|%s' "$ENDPOINT" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
 }
+
+# Moves with every rewrite, but also with a tag or a permission, and by itself
+# some seconds after a Mac screenshot. So a new time only means: compare.
+change_time() { stat -Lc %z -- "$1" 2>/dev/null || stat -Lf %Fc "$1"; }
 
 # Nothing when the process is gone (or on a system that cannot tell).
 command_of() { # command_of <pid>
@@ -339,10 +343,26 @@ cannot_save() { # cannot_save <name>
   die "$1: cannot save the progress in $UNFINISHED. Is the disk full? Free some space, then run the same command again to continue" "$EX_SERVER"
 }
 
-send_part() { # send_part <n> — uses the variables of send_parts
-  local n=$1 try out code
+# These use the variables of upload_one.
+part_bytes() { # part_bytes <n>
+  dd if="$path" bs=1048576 skip=$(( ($1 - 1) * partsize / 1048576 )) count=$(( partsize / 1048576 )) 2>/dev/null
+}
+part_sum() { part_bytes "$1" | cksum | tr ' ' -; }
+
+# Whether the file still has the bytes of every part that was sent. A receipt
+# holds the server's etag and, on its second line, the checksum of the part.
+same_parts() {
+  local n
+  for (( n = 1; n <= parts; n++ )); do
+    [ ! -s "$sent/$n" ] || [ "$(sed -n 2p "$sent/$n")" = "$(part_sum "$n")" ] || return 1
+  done
+}
+
+send_part() { # send_part <n>
+  local n=$1 try out code sum
+  sum=$(part_sum "$n")
   for (( try = 1; try <= PART_TRIES; try++ )); do
-    out=$(dd if="$path" bs=1048576 skip=$(( (n - 1) * partsize / 1048576 )) count=$(( partsize / 1048576 )) 2>/dev/null \
+    out=$(part_bytes "$n" \
       | curl --silent --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time 1800 -X PUT \
         -H "@$job/upload-header" -H 'content-type: application/octet-stream' -H 'expect:' \
         --data-binary @- -w '\n%{http_code}' "$ENDPOINT/api/doc/part/$id/$n") || out=$'\n0'
@@ -350,7 +370,7 @@ send_part() { # send_part <n> — uses the variables of send_parts
     if [ "$code" = 200 ]; then
       out=$(json_field "$out" etag)
       if [ -n "$out" ]; then
-        printf '%s' "$out" >"$sent/$n.$$.tmp" && mv "$sent/$n.$$.tmp" "$sent/$n" && return 0
+        printf '%s\n%s\n' "$out" "$sum" >"$sent/$n.$$.tmp" && mv "$sent/$n.$$.tmp" "$sent/$n" && return 0
         return 1
       fi
     fi
@@ -436,7 +456,7 @@ viewer_for() { # viewer_for <name> <mime>
 UPLOADED=()
 upload_one() { # upload_one <path> <name>
   local path=$1 name=$2 size mime body id puturl dlurl progress attempt waited=0
-  local route=/api/doc/multipart uploadid="" partsize=0 parts=0 job="" sent="" resumed=0
+  local route=/api/doc/multipart uploadid="" partsize=0 parts=0 job="" sent="" resumed=0 changed
   size=$(wc -c <"$path" | tr -d ' ')
   [ "$size" -gt 0 ] || die "$name: file is empty" 65
   mime=$(mime_for "$path" "$name")
@@ -447,6 +467,7 @@ upload_one() { # upload_one <path> <name>
   [ "${FORCE:-0}" = 1 ] && body="$body,\"force\":true"
   body="$body}"
   job=$(job_dir "$path" "$name" "$size")
+  changed=$(change_time "$path")
   lock_job "$name"
   # Unfinished uploads end with their 24 hours; so does the memory of them.
   find "$UNFINISHED" -mindepth 1 -maxdepth 1 -mmin +1200 -exec rm -rf {} + 2>/dev/null || true
@@ -487,12 +508,19 @@ upload_one() { # upload_one <path> <name>
   if [ -n "$uploadid" ]; then
     partsize=$(json_field "$BODY" partSize)
     parts=$(json_field "$BODY" parts)
-    # "begin" is replaced in one step: a full disk must not empty the one of an earlier run.
-    ( umask 077
-      mkdir -p "$job" && printf 'x-upload-id: %s\n' "$uploadid" >"$job/upload-header" &&
-        printf '%s' "$BODY" >"$job/begin.tmp" && mv "$job/begin.tmp" "$job/begin" ) || cannot_save "$name"
     # Named after the upload, so nothing left from an earlier one can mix in.
     sent="$job/$id"
+    if [ "$resumed" = 1 ] && [ "$(cat "$job/changed" 2>/dev/null)" != "$changed" ] && ! same_parts; then
+      rm -rf "$job"
+      say "$name has changed; starting over"
+      unlock_job
+      upload_one "$path" "$name"
+      return
+    fi
+    # "begin" is replaced in one step: a full disk must not empty the one of an earlier run.
+    ( umask 077
+      mkdir -p "$job" && printf 'x-upload-id: %s\n' "$uploadid" >"$job/upload-header" && printf '%s' "$changed" >"$job/changed" &&
+        printf '%s' "$BODY" >"$job/begin.tmp" && mv "$job/begin.tmp" "$job/begin" ) || cannot_save "$name"
     say "Uploading $name"
     if ! send_parts; then
       local why n
@@ -507,14 +535,14 @@ upload_one() { # upload_one <path> <name>
       die "$name: the connection failed; run the same command again to continue where it stopped" "$EX_SERVER"
     fi
     media_facts "$path" "$mime"
-    if [ "$(job_dir "$path" "$name" "$size")" != "$job" ]; then
+    if [ "$(job_dir "$path" "$name" "$size")" != "$job" ] || { [ "$(change_time "$path")" != "$changed" ] && ! same_parts; }; then
       rm -rf "$job"
       die "$name: file changed during upload; run the command again" "$EX_SERVER"
     fi
     final="{\"id\":\"$id\"$MEDIA,\"parts\":["
     for (( n = 1; n <= parts; n++ )); do
       [ "$n" = 1 ] || final="$final,"
-      final="$final{\"partNumber\":$n,\"etag\":$(json_str "$(cat "$sent/$n")")}"
+      final="$final{\"partNumber\":$n,\"etag\":$(json_str "$(head -n1 "$sent/$n")")}"
     done
     final="$final]}"
   else
