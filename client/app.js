@@ -221,7 +221,7 @@ function expiresLabel(ms) {
 }
 function fmtUploadedAt(ms) {
   const d = new Date(ms)
-  const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
   const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })
   return `${date}, ${time} UTC`
 }

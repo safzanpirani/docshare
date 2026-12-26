@@ -1,36 +1,54 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 // Exercise the page's event handlers without a browser. The upload engine has
 // its own tests; here one file fails admission and another is cancelled.
 const send = vi.hoisted(() => ({ sendFile: vi.fn(), api: vi.fn(), forget: vi.fn(), ApiError: Error }))
 vi.mock('../client/up/send.js', () => send)
 
-it('retries only unfinished files and copies a group link in the original order', async () => {
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+  vi.useRealTimers()
+  vi.resetModules()
+})
+
+async function openPage(stored: Record<string, string> = {}) {
   class Control extends EventTarget {
     classList = { add() {}, remove() {}, toggle() {} }
     style = {}
     dataset = {}
     hidden = false
     lastChild = {}
+    innerHTML = ''
     files: File[] = []
     appendChild() {}
     setAttribute() {}
   }
   const elements = new Map<string, Control>()
-  const element = () => new Control()
+  const made: Control[] = []
+  const element = () => { const el = new Control(); made.push(el); return el }
   const get = (id: string) => {
     if (!elements.has(id)) elements.set(id, element())
     return elements.get(id)!
   }
   const copy = vi.fn(async () => {})
-  const started: string[] = []
-  vi.stubGlobal('window', new EventTarget())
+  const page = new EventTarget()
+  vi.stubGlobal('window', page)
   vi.stubGlobal('addEventListener', vi.fn())
   vi.stubGlobal('document', Object.assign(element(), { getElementById: get, createElement: element, querySelectorAll: () => [] }))
   vi.stubGlobal('navigator', { clipboard: { writeText: copy } })
-  vi.stubGlobal('localStorage', { getItem: () => null, setItem() {} })
+  vi.stubGlobal('localStorage', { getItem: (key: string) => stored[key] ?? null, setItem() {} })
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
   vi.stubGlobal('setInterval', vi.fn())
+  // The page binds the controls at module load, after the document is ready.
+  // @ts-expect-error plain JavaScript, bundled by scripts/build.mjs
+  await import('../client/app.js')
+  return { page, get, copy, made }
+}
+
+it('retries only unfinished files and copies a group link in the original order', async () => {
+  const { get, copy } = await openPage()
+  const started: string[] = []
   send.sendFile.mockImplementation(async (file: File, { signal }: { signal: AbortSignal }) => {
     started.push(file.name)
     if (started.length === 2) throw new Error('refused')
@@ -39,21 +57,25 @@ it('retries only unfinished files and copies a group link in the original order'
     return { id: file.name, filename: file.name, url: `/d/${file.name}` }
   })
   send.api.mockResolvedValue({ id: 'group', count: 4, url: '/c/group' })
-  try {
-    // The page binds the controls at module load, after the document is ready.
-    // @ts-expect-error plain JavaScript, bundled by scripts/build.mjs
-    await import('../client/app.js')
-    const picker = get('file-input')
-    picker.files = ['a', 'b', 'c', 'd'].map((name) => new File(['x'], name))
-    picker.dispatchEvent(new Event('change'))
-    await vi.waitFor(() => expect(get('retry').hidden).toBe(false))
-    expect(started).toEqual(['a', 'b', 'c'])
-    expect(copy).not.toHaveBeenCalled()
-    get('retry').dispatchEvent(new Event('click'))
-    await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('/c/group'))
-    expect(started).toEqual(['a', 'b', 'c', 'b', 'c', 'd'])
-    expect(send.api).toHaveBeenCalledWith('/api/collection', expect.anything(), { ids: ['a', 'b', 'c', 'd'] })
-    expect(get('retry').hidden).toBe(true)
-    expect(get('cancel').hidden).toBe(true)
-  } finally { vi.unstubAllGlobals() }
+  const picker = get('file-input')
+  picker.files = ['a', 'b', 'c', 'd'].map((name) => new File(['x'], name))
+  picker.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(get('retry').hidden).toBe(false))
+  expect(started).toEqual(['a', 'b', 'c'])
+  expect(copy).not.toHaveBeenCalled()
+  get('retry').dispatchEvent(new Event('click'))
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('/c/group'))
+  expect(started).toEqual(['a', 'b', 'c', 'b', 'c', 'd'])
+  expect(send.api).toHaveBeenCalledWith('/api/collection', expect.anything(), { ids: ['a', 'b', 'c', 'd'] })
+  expect(get('retry').hidden).toBe(true)
+  expect(get('cancel').hidden).toBe(true)
+})
+
+it('shows the upload date and time of a card on the same clock', async () => {
+  vi.stubEnv('TZ', 'Asia/Kolkata')
+  const uploadedAt = Date.parse('2026-12-26T01:00:00+05:30')
+  const { made } = await openPage({
+    'docshare.recent': JSON.stringify([{ kind: 'doc', id: 'a', filename: 'a.bin', url: '/d/a/a.bin', size: 1, uploadedAt, expiresAt: uploadedAt + 86_400_000 }]),
+  })
+  expect(made.map((el) => el.innerHTML).find((html) => html.includes('UTC'))).toContain('Dec 25, 2026, 19:30 UTC')
 })
