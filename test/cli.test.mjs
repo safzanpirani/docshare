@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -156,6 +156,29 @@ test('CLI leaves a file alone while another command sends it, and takes over fro
     release()
   }
   assert.equal(seen.begun, 3)
+})
+
+test('CLI says when it cannot save its progress, and continues once it can', async (t) => {
+  let full = true, sent
+  const { dir, file, url, seen, start } = await setup(t, async ({ url }) => {
+    if (!full || url !== '/api/doc/part/example1/3') return false
+    // Nothing more can be written there, as on a full disk.
+    const unfinished = join(dir, '.local/state/docshare/unfinished')
+    const job = (await readdir(unfinished)).find((name) => !name.includes('.lock'))
+    sent = join(unfinished, job, 'example1')
+    while ((await readdir(sent)).filter((name) => /^\d+$/.test(name)).length < 2) await new Promise((resolve) => setTimeout(resolve, 20))
+    await rename(sent, `${sent}.away`)
+    await writeFile(sent, '')
+    return false
+  })
+  await writeFile(file, randomBytes(2_500_000))
+  await assert.rejects(start(file), (e) => e.code === 2 && /Is the disk full\?/.test(e.stderr) && !/Finalizing/.test(e.stderr))
+  assert.equal(seen.sent, 3)
+  await rm(sent)
+  await rename(`${sent}.away`, sent)
+  full = false
+  assert.equal((await start(file)).stdout, `${url}/d/example1/a.txt\n`)
+  assert.deepEqual([seen.begun, seen.sent], [1, 4])
 })
 
 test('CLI lets one of several simultaneous commands send a file', async (t) => {

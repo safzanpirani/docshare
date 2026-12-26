@@ -335,6 +335,10 @@ lock_job() { # lock_job <name> — locks $job for this process, or stops
 
 unlock_job() { rm -f "$JOB_LOCK"; JOB_LOCK=""; }
 
+cannot_save() { # cannot_save <name>
+  die "$1: cannot save the progress in $UNFINISHED. Is the disk full? Free some space, then run the same command again to continue" "$EX_SERVER"
+}
+
 send_part() { # send_part <n> — uses the variables of send_parts
   local n=$1 try out code
   for (( try = 1; try <= PART_TRIES; try++ )); do
@@ -345,7 +349,10 @@ send_part() { # send_part <n> — uses the variables of send_parts
     code=${out##*$'\n'}
     if [ "$code" = 200 ]; then
       out=$(json_field "$out" etag)
-      if [ -n "$out" ]; then printf '%s' "$out" >"$sent/$n.$$.tmp" && mv "$sent/$n.$$.tmp" "$sent/$n"; return 0; fi
+      if [ -n "$out" ]; then
+        printf '%s' "$out" >"$sent/$n.$$.tmp" && mv "$sent/$n.$$.tmp" "$sent/$n" && return 0
+        return 1
+      fi
     fi
     # The server does not know this upload, or refuses the part: no retry helps.
     case "$code" in 400|404|410) echo "$code" >"$sent/failed"; return 1 ;; esac
@@ -358,7 +365,7 @@ send_part() { # send_part <n> — uses the variables of send_parts
 
 send_parts() { # sends every part that is not in $sent yet
   local lane n pid done_parts last=-1
-  mkdir -p "$sent"
+  mkdir -p "$sent" || return 1
   rm -f "$sent/failed"
   for (( lane = 1; lane <= LANES && lane <= parts; lane++ )); do
     ( trap - EXIT
@@ -379,7 +386,9 @@ send_parts() { # sends every part that is not in $sent yet
   fi
   for pid in $LANE_PIDS; do wait "$pid" || true; done
   LANE_PIDS=""
-  [ ! -e "$sent/failed" ]
+  [ ! -e "$sent/failed" ] || return 1
+  # A full disk loses the receipt of a part, and the word of the failure too.
+  for (( n = 1; n <= parts; n++ )); do [ -s "$sent/$n" ] || return 1; done
 }
 
 # A still and the picture size, when ffmpeg is around: the page then opens with
@@ -478,13 +487,17 @@ upload_one() { # upload_one <path> <name>
   if [ -n "$uploadid" ]; then
     partsize=$(json_field "$BODY" partSize)
     parts=$(json_field "$BODY" parts)
-    ( umask 077; mkdir -p "$job"; printf '%s' "$BODY" >"$job/begin"; printf 'x-upload-id: %s\n' "$uploadid" >"$job/upload-header" )
+    # "begin" is replaced in one step: a full disk must not empty the one of an earlier run.
+    ( umask 077
+      mkdir -p "$job" && printf 'x-upload-id: %s\n' "$uploadid" >"$job/upload-header" &&
+        printf '%s' "$BODY" >"$job/begin.tmp" && mv "$job/begin.tmp" "$job/begin" ) || cannot_save "$name"
     # Named after the upload, so nothing left from an earlier one can mix in.
     sent="$job/$id"
     say "Uploading $name"
     if ! send_parts; then
       local why n
-      why=$(cat "$sent/failed")
+      why=$(cat "$sent/failed" 2>/dev/null) || true
+      [ -n "$why" ] || cannot_save "$name"
       if [ "$why" != network ]; then
         rm -rf "$job"
         # The server forgot an upload from an earlier run: begin again, once.
