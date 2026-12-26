@@ -227,6 +227,39 @@ test('CLI --together shows what is online when it breaks, and sends nothing twic
   assert.deepEqual(ids, ['example5', 'example6'])
 })
 
+test('CLI --together keeps its finished files to itself and does not delete them to make room', async (t) => {
+  let hold = true, full = true, gone = false, release, arrived, ids
+  const keep = []
+  const sending = new Promise((resolve) => { arrived = resolve })
+  const { dir, file, url, seen, start } = await setup(t, async ({ url, body, send, seen }) => {
+    if (url === '/api/doc/multipart') keep.push([...new Set(JSON.parse(body).keep)])
+    if (hold && url === '/api/doc/part/example2/1') await new Promise((resolve) => { hold = false; release = resolve; arrived() })
+    if (gone && url === '/api/doc/finalize' && JSON.parse(body).id === 'example1') { send({ error: 'not_found' }, 404); return true }
+    if (url !== '/api/collection') return false
+    ids = JSON.parse(body).ids
+    if (full) send({ error: 'storage_full' }, 507)
+    else send({ id: 'together1', url: 'http://x/c/together1', expiresAt: 9000 })
+    return true
+  })
+  const second = join(dir, 'b.txt')
+  await writeFile(second, 'second')
+  const together = () => start('--together', '--make-room', file, second)
+  const first = together()
+  await sending
+  assert.equal((await start(file)).stdout, `${url}/d/example3/a.txt\n`)
+  release()
+  await assert.rejects(first, { code: 3 })
+  assert.deepEqual([ids, seen.sent], [['example1', 'example2'], 3])
+
+  // The first file is deleted meanwhile, so its place has to be made again.
+  gone = true
+  full = false
+  assert.equal((await together()).stdout, 'http://x/c/together1\n')
+  assert.deepEqual([ids, seen.sent], [['example4', 'example2'], 4])
+  assert.deepEqual(keep, [[], ['example1'], [], ['example2']])
+  assert.deepEqual(await readdir(join(dir, '.local/state/docshare/unfinished')), [])
+})
+
 test('CLI says when it cannot save its progress, and continues once it can', async (t) => {
   let full = true, sent
   const { dir, file, url, seen, start } = await setup(t, async ({ url }) => {

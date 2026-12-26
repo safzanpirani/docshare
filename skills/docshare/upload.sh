@@ -305,13 +305,13 @@ job_dir() { # job_dir <path> <name> <size>
   whose="$ENDPOINT|$(owner_token)"
   # The zip of a folder and the copy of piped input are new files every time.
   if [ "$1" = "$TMPIN" ] || { [ -n "$TMPZIP" ] && [ "${1#"$TMPZIP"/}" != "$1" ]; }; then
-    printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s' "$whose" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
+    printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s' "$whose" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
     return
   fi
   # Seconds alone miss a same-size rewrite. Follow symlinks and include file
   # identity. For a rewrite that kept the modification time see same_parts.
   stamp=$(stat -Lc '%d:%i:%s:%y' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm' "$1") || return 1
-  printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s|%s|%s' "$whose" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
+  printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s|%s|%s' "$whose" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
 }
 
 # Moves with every rewrite, but also with a tag or a permission, and by itself
@@ -507,10 +507,17 @@ viewer_for() { # viewer_for <name> <mime>
 
 UPLOADED=()
 JOB_DIRS=() # of the same uploads
-uploaded_ids() { # as a JSON list
+uploaded_ids() { # uploaded_ids [more]... — as a JSON list
   local ids=""
-  [ ${#UPLOADED[@]} = 0 ] || ids=$(printf '"%s",' "${UPLOADED[@]}")
+  [ $(( ${#UPLOADED[@]} + $# )) = 0 ] || ids=$(printf '"%s",' ${UPLOADED[@]+"${UPLOADED[@]}"} "$@")
   printf '[%s]' "${ids%,}"
+}
+earlier_ids() { # what earlier runs of the same --together have sent or begun
+  local begun
+  [ "$TOGETHER" = 1 ] || return 0
+  for begun in "$UNFINISHED/$TOGETHER_JOBS"*/begin; do
+    [ ! -s "$begun" ] || printf '%s ' "$(json_field "$(cat "$begun")" id)"
+  done
 }
 upload_one() { # upload_one <path> <name>
   local path=$1 name=$2 size mime body id puturl dlurl progress attempt waited=0
@@ -521,7 +528,7 @@ upload_one() { # upload_one <path> <name>
 
   # 1) presign — reserves an id, charges the daily quota, returns a PUT URL.
   body="{\"filename\":$(json_str "$name"),\"size\":$size,\"contentType\":$(json_str "$mime")"
-  [ "$MAKE_ROOM" = 1 ] && body="$body,\"makeRoom\":true,\"keep\":$(uploaded_ids)"
+  [ "$MAKE_ROOM" = 1 ] && body="$body,\"makeRoom\":true,\"keep\":$(uploaded_ids $(earlier_ids))"
   [ "${FORCE:-0}" = 1 ] && body="$body,\"force\":true"
   body="$body}"
   job=$(job_dir "$path" "$name" "$size")
@@ -756,6 +763,9 @@ cmd_upload() {
     # Before the first upload. Files in /proc have a size only once read.
     [ ! -f "$arg" ] || [ -s "$arg" ] || [ "$(wc -c <"$arg" | tr -d ' ')" != 0 ] || die "$arg: file is empty" 65
   done
+  # Finished files wait for the one link, so they are remembered for this very
+  # command: another one that sends the same file must not take or forget them.
+  [ "$TOGETHER" = 0 ] || TOGETHER_JOBS="t$( { pwd -P; printf '%s\n' "${files[@]}"; } | cksum | tr ' ' -)-"
   for arg in "${files[@]}"; do
     if [ "$arg" = - ]; then
       [ -z "$TMPIN" ] || die "stdin (-) can only be uploaded once" "$EX_USAGE"
@@ -973,6 +983,7 @@ JSON=0
 MAKE_ROOM=0
 QUIET=0
 TOGETHER=0
+TOGETHER_JOBS="" # the start of the names of its jobs
 
 [ $# -gt 0 ] || { usage >&2; exit "$EX_USAGE"; }
 case "$1" in
