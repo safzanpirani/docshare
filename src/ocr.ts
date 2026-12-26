@@ -41,6 +41,7 @@ export async function runOcr(
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60_000),
   })
 
   if (!res.ok) {

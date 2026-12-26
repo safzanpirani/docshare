@@ -498,6 +498,12 @@ app.post('/api/ocr/:id', async (c) => {
   await c.env.BUCKET.put(`img/${id}.ocr.json`, JSON.stringify(payload), {
     httpMetadata: { contentType: 'application/json' },
   })
+  // This route runs outside the ledger's queue, so the picture can be deleted while
+  // Gemini reads it. Its text must not outlive it.
+  if (!(await c.env.BUCKET.head(found.key))) {
+    await c.env.BUCKET.delete(`img/${id}.ocr.json`)
+    return c.json({ error: 'not_found' }, 404)
+  }
   return c.json({ ...payload, cached: false })
 })
 
@@ -1321,6 +1327,9 @@ export default {
     if (path.startsWith('/internal/')) return new Response(null, { status: 404 })
     // Parts carry no accounting: finalize does it. They stream to R2 directly.
     if (req.method === 'PUT' && path.startsWith('/api/doc/part/')) return app.fetch(req, env, ctx)
+    // Text recognition changes no accounting and waits for Gemini: in the queue it would
+    // hold up everybody's uploads, deletes and lists.
+    if (req.method === 'POST' && path.startsWith('/api/ocr/')) return app.fetch(req, env, ctx)
     if ((req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') || path === '/api/usage' || path === '/api/mine') {
       // Receive the body before joining the ledger queue: one slow client must not stall
       // every other upload, finalize, delete and usage request. Bound control requests

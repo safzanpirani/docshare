@@ -219,6 +219,37 @@ describe('text inside the page', () => {
   })
 })
 
+describe('text recognition', () => {
+  let answer: () => void
+  beforeEach(async () => {
+    env.GEMINI_API_KEY = 'test'
+    await bucket().put('img/abcd1234.webp', 'image')
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((done) => {
+      answer = () => done(Response.json({ candidates: [{ content: { parts: [{ text: 'hello' }] } }] }))
+    })))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('lets other requests through while Gemini is still working', async () => {
+    const ocr = json('/api/ocr/abcd1234', {})
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect((await call('/api/usage')).status).toBe(200)
+    await put('a.txt', 'x')
+    answer()
+    expect(await (await ocr).json()).toMatchObject({ text: 'hello', cached: false })
+    expect(await (await json('/api/ocr/abcd1234', {})).json()).toMatchObject({ text: 'hello', cached: true })
+  })
+
+  it('keeps no text of a picture that was deleted meanwhile', async () => {
+    const ocr = json('/api/ocr/abcd1234', {})
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect((await call('/i/abcd1234.webp', { method: 'DELETE' })).status).toBe(200)
+    answer()
+    expect((await ocr).status).toBe(404)
+    expect(bucket().store.has('img/abcd1234.ocr.json')).toBe(false)
+  })
+})
+
 describe('links that ended', () => {
   it('does not return cached OCR after the source image has expired or disappeared', async () => {
     env.GEMINI_API_KEY = 'test'
