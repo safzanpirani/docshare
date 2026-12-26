@@ -162,10 +162,8 @@ npx wrangler secret put GEMINI_API_KEY
 npm run deploy
 ```
 
-On max, where wrangler is not signed in, `scripts/deploy-via-air.sh` bundles here and
-uploads from the MacBook Air. It refuses uncommitted changes.
-The `docs.safzan.dev` custom-domain bind needs the `safzan.dev` zone on this
-Cloudflare account (it already serves `share.safzan.dev`).
+`scripts/deploy.sh` publishes the committed default branch from max with a token of its own
+(`~/.config/docshare/cloudflare.env`); arguments such as `--dry-run` go to `wrangler deploy`.
 
 ## Maintenance
 
