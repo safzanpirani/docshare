@@ -325,8 +325,15 @@ command_of() { # command_of <pid>
   LC_ALL=C ps -ww -o command= -p "$1" 2>/dev/null || { tr '\0' ' ' <"/proc/$1/cmdline"; } 2>/dev/null || true
 }
 
-# One command at a time sends a file: a second one would mix up the parts. The
-# lock names the process, with its command line because ids are used again.
+# One command at a time sends a file: a second one would mix up the parts. With
+# --together it is one at a time for the whole group, until its link is made:
+# the finished files wait there, and would end up behind two links. The lock
+# names the process, with its command line because ids are used again.
+lock_of() { # lock_of <job or lock>
+  local job=${1%.lock}
+  case "${job##*/}" in t*-*-*) job=${job%-*-*} ;; esac # t<group>-<file>, each two numbers
+  printf '%s.lock' "$job"
+}
 
 # Judging a lock and replacing it must be one step, or two commands both take
 # over from a dead one. So both happen only while holding this directory.
@@ -354,9 +361,9 @@ enter_guard() {
 }
 leave_guard() { rmdir "$GUARD" 2>/dev/null || true; GUARD=""; }
 
-job_owner() { # job_owner <job> — prints the process that is sending it, if any
+job_owner() { # job_owner <job or lock> — prints the process that is sending it, if any
   local held pid line now
-  held=$(cat "$1.lock" 2>/dev/null) && [ -n "$held" ] || return 1
+  held=$(cat "$(lock_of "$1")" 2>/dev/null) && [ -n "$held" ] || return 1
   pid=${held%% *}
   line=${held#* }
   now=$(command_of "$pid")
@@ -371,18 +378,20 @@ job_owner() { # job_owner <job> — prints the process that is sending it, if an
 forget_old_jobs() {
   local old
   find "$UNFINISHED" -mindepth 1 -maxdepth 1 -mmin +1200 2>/dev/null | while IFS= read -r old; do
-    job_owner "${old%.lock}" >/dev/null || rm -rf "$old"
+    job_owner "$old" >/dev/null || rm -rf "$old"
   done || true
 }
 
 lock_job() { # lock_job <name> — locks $job for this process, or stops
   local owner
+  [ -z "$JOB_LOCK" ] || return 0 # its group is locked already
   enter_guard || die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
   if owner=$(job_owner "$job"); then
+    [ "$TOGETHER" = 0 ] || die "another docshare command is already sending these files (process $owner). When it is done, 'docshare ls' shows its link, or run this command again." "$EX_SERVER"
     die "$1: another docshare command is already sending this file (process $owner). When it is done, 'docshare ls' shows the link." "$EX_SERVER"
   fi
   forget_old_jobs
-  JOB_LOCK="$job.lock"
+  JOB_LOCK=$(lock_of "$job")
   ( umask 077; printf '%s %s\n' "$$" "$(command_of $$)" >"$JOB_LOCK" ) 2>/dev/null || die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
   leave_guard
 }
@@ -392,6 +401,7 @@ unlock_job() {
   case "$(cat "$JOB_LOCK" 2>/dev/null)" in "$$ "*) rm -f "$JOB_LOCK" ;; esac
   JOB_LOCK=""
 }
+file_done() { [ "$TOGETHER" = 1 ] || unlock_job; }
 
 cannot_save() { # cannot_save <name>
   die "$1: cannot save the progress in $UNFINISHED. Is the disk full? Free some space, then run the same command again to continue" "$EX_SERVER"
@@ -582,7 +592,7 @@ upload_one() { # upload_one <path> <name>
     if [ "$resumed" = 1 ] && [ "$(cat "$job/changed" 2>/dev/null)" != "$changed" ] && ! same_parts; then
       rm -rf "$job"
       say "$name has changed; starting over"
-      unlock_job
+      file_done
       upload_one "$path" "$name"
       return
     fi
@@ -598,7 +608,7 @@ upload_one() { # upload_one <path> <name>
       if [ "$why" != network ]; then
         rm -rf "$job"
         # The server forgot an upload from an earlier run: begin again, once.
-        if [ "$resumed" = 1 ]; then say "Starting over"; unlock_job; upload_one "$path" "$name"; return; fi
+        if [ "$resumed" = 1 ]; then say "Starting over"; file_done; upload_one "$path" "$name"; return; fi
         die "$name: the server refused part of the file (HTTP $why); run the command again" "$EX_SERVER"
       fi
       die "$name: the connection failed; run the same command again to continue where it stopped" "$EX_SERVER"
@@ -651,9 +661,9 @@ upload_one() { # upload_one <path> <name>
     4*|507) rm -rf "$job" ;;
   esac
   # The server forgot an upload from an earlier run: begin again, once.
-  case "$resumed$STATUS" in 1400|1404|1410) say "Starting over"; unlock_job; upload_one "$path" "$name"; return ;; esac
+  case "$resumed$STATUS" in 1400|1404|1410) say "Starting over"; file_done; upload_one "$path" "$name"; return ;; esac
   ok || fail_response "$name: finalize"
-  unlock_job
+  file_done
   UPLOADED+=("$id")
   JOB_DIRS+=("$job")
   if [ "$TOGETHER" = 1 ]; then LINKS+=("$dlurl"); return; fi

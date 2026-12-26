@@ -286,6 +286,39 @@ test('CLI --together does not take over the finished files of another owner or s
   assert.equal(seen.sent, 4)
 })
 
+test('CLI --together lets no second command at its files before there is a link', async (t) => {
+  let hold = true, release, arrived
+  const links = []
+  const sending = new Promise((resolve) => { arrived = resolve })
+  const { dir, file, start } = await setup(t, async ({ url, body, send }) => {
+    if (hold && url === '/api/doc/part/example2/1') await new Promise((resolve) => { hold = false; release = resolve; arrived() })
+    if (url !== '/api/collection') return false
+    links.push(JSON.parse(body).ids)
+    send({ id: 'together1', url: 'http://x/c/together1', expiresAt: 9000 })
+    return true
+  })
+  const together = (text) => {
+    const run = start('--together', file, '-')
+    run.child.stdin.end(text)
+    return run
+  }
+  const first = together('one')
+  await sending
+  // The laptop slept for a day, and then something else is sent.
+  const unfinished = join(dir, '.local/state/docshare/unfinished')
+  const yesterday = Date.now() / 1000 - 86400
+  for (const name of await readdir(unfinished)) await utimes(join(unfinished, name), yesterday, yesterday)
+  await start(file)
+  assert.equal((await readdir(unfinished)).length, 3)
+
+  await assert.rejects(together('two'), (e) => e.code === 2 && e.stderr.includes(`already sending these files (process ${first.child.pid})`))
+  release()
+  await first
+  await together('two')
+  assert.deepEqual(links, [['example1', 'example2'], ['example4', 'example5']])
+  assert.deepEqual(await readdir(unfinished), [])
+})
+
 test('CLI says when it cannot save its progress, and continues once it can', async (t) => {
   let full = true, sent
   const { dir, file, url, seen, start } = await setup(t, async ({ url }) => {
