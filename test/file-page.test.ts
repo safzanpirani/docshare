@@ -43,7 +43,8 @@ async function openFile(cfg: Record<string, unknown>, ...onStage: Fake[]) {
   const body = new Fake('body')
   const add = (id: string, parent = body) => { const n = Object.assign(new Fake('div'), { id }); parent.append(n); return n }
   add('cfg').textContent = JSON.stringify({ id: 'a', name: 'a', ext: '', path: '/d/a/a', size: 3e6, complete: false, ...cfg })
-  add('tools'); add('fact')
+  add('tools')
+  const fact = add('fact')
   const stage = add('stage')
   stage.append(...onStage)
   vi.stubGlobal('document', Object.assign(new EventTarget(), {
@@ -57,7 +58,7 @@ async function openFile(cfg: Record<string, unknown>, ...onStage: Fake[]) {
   // @ts-expect-error plain JavaScript, bundled by scripts/build.mjs
   await import('../client/view.js')
   const retry = () => stage.all().filter((n) => n.tag === 'button' && n.textContent === 'Try again')
-  return { stage, retry }
+  return { stage, fact, retry }
 }
 
 it('says that only the first part of a text is there, and loads it again on request', async () => {
@@ -79,4 +80,54 @@ it('offers the download when a file of unknown kind breaks off before its text a
   const { stage } = await openFile({ kind: 'file' }, new Fake('div'))
   await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
   expect(stage.textContent).toContain('This file could not be opened here.Download')
+})
+
+class Player extends Fake {
+  id = 'media'
+  error: { code: number } | null = null
+  readyState = 1
+  currentTime = 0
+  duration = 600
+  paused = true
+  playbackRate = 1
+  videoWidth = 1920
+  videoHeight = 1080
+  loads = 0
+  load() { this.loads++; this.error = null; this.readyState = 0; this.currentTime = 0; this.paused = true; this.playbackRate = 1 }
+  async play() { this.paused = false }
+  fail(code: number) { this.error = { code }; this.dispatchEvent(new Event('error')) }
+}
+
+it('keeps the audio player when only its waveform could not be made', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+  const player = new Player('audio')
+  await openFile({ kind: 'audio' }, player)
+  await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
+  expect(player.isConnected).toBe(true)
+})
+
+it('keeps a video through a lost connection and goes on at the same place', async () => {
+  const player = new Player('video')
+  const { stage, fact, retry } = await openFile({ kind: 'video' }, player)
+  await vi.waitFor(() => expect(fact.textContent).not.toBe(''))
+  Object.assign(player, { currentTime: 40, paused: false, playbackRate: 1.5 })
+  player.fail(2)
+  expect(stage.textContent).toBe('Connection lost. Try again')
+  retry()[0].dispatchEvent(new Event('click'))
+  expect(stage.textContent).toBe('')
+  player.fail(4) // still no connection, reported as an unknown format
+  expect(player.isConnected).toBe(true)
+  expect(retry()).toHaveLength(1)
+  retry()[0].dispatchEvent(new Event('click'))
+  player.dispatchEvent(new Event('loadedmetadata'))
+  expect(player).toMatchObject({ loads: 2, currentTime: 40, paused: false, playbackRate: 1.5 })
+  player.fail(3)
+  expect(player.isConnected).toBe(false)
+  expect(stage.textContent).toContain('This browser cannot play this video.')
+})
+
+it('still says so when the browser cannot play a video at all', async () => {
+  const player = Object.assign(new Player('video'), { readyState: 0, error: { code: 4 } })
+  const { stage } = await openFile({ kind: 'video' }, player)
+  await vi.waitFor(() => expect(stage.textContent).toContain('This browser cannot play this video.'))
 })

@@ -3,6 +3,35 @@ import { fallback } from '../view.js'
 
 const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)
 
+// Shows the message when the browser cannot play the file. A lost connection
+// keeps the player and its place instead. While loading, browsers report that
+// as "not supported" too, so a file that has opened before is taken as fine.
+function guard(m, message) {
+  let opened = m.readyState > 0, at = 0, note
+  const failed = () => {
+    const { code } = m.error
+    if (code !== 2 && !(code === 4 && (opened || navigator.onLine === false))) return fallback(message)
+    note?.remove()
+    note = el('p', { class: 'note', role: 'alert' }, 'Connection lost. ', button('Try again', () => {
+      const { paused, playbackRate } = m
+      at = m.currentTime || at
+      note.remove()
+      m.load() // forgets the place and the speed
+      m.playbackRate = playbackRate
+      if (!paused) m.play().catch(() => {})
+    }))
+    $('stage').prepend(note)
+  }
+  m.addEventListener('loadedmetadata', () => {
+    opened = true
+    if (at) m.currentTime = at
+    at = 0
+  })
+  m.addEventListener('error', failed)
+  if (m.error) failed()
+  return m.isConnected
+}
+
 export function video(cfg) {
   const v = $('media')
   const FRAME = 1 / 30
@@ -30,9 +59,7 @@ export function video(cfg) {
     }
     if (v.videoWidth) { v.width = v.videoWidth; v.height = v.videoHeight }
   }
-  const broken = () => fallback('This browser cannot play this video. Download it and try VLC or QuickTime.')
-  if (v.error) return broken()
-  v.addEventListener('error', broken)
+  if (!guard(v, 'This browser cannot play this video. Download it and try VLC or QuickTime.')) return
   if (v.readyState) facts()
   else v.addEventListener('loadedmetadata', facts, { once: true })
 
@@ -64,9 +91,7 @@ export async function audio(cfg) {
   const tools = $('tools')
   tools.replaceChildren(segmented('Speed', [['0.75', '0.75×'], ['1', '1×'], ['1.5', '1.5×'], ['2', '2×']], '1', (k) => { a.playbackRate = Number(k) }))
   tools.hidden = false
-  const broken = () => fallback('This browser cannot play this kind of audio.')
-  if (a.error) return broken()
-  a.addEventListener('error', broken)
+  if (!guard(a, 'This browser cannot play this kind of audio.')) return
   const facts = () => { $('fact').textContent = clock(a.duration) }
   if (a.readyState) facts()
   else a.addEventListener('loadedmetadata', facts, { once: true })
@@ -77,7 +102,11 @@ export async function audio(cfg) {
     if (e.key === 'ArrowRight') a.currentTime += 5
   })
   if (cfg.size > DECODE_MAX || !window.OfflineAudioContext) return
+  // Only decoration: the player works without it.
+  await waveform(cfg, a).catch(console.error)
+}
 
+async function waveform(cfg, a) {
   // Decoding at 8 kHz mono is enough to draw and keeps an hour under 60 MB.
   const bytes = await (await fetch(`${cfg.path}?raw=1`)).arrayBuffer()
   const sound = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(bytes)
