@@ -106,6 +106,15 @@ const sameOriginOnly: MiddlewareHandler<{ Bindings: Bindings }> = async (c, next
 app.use('/api/mine', sameOriginOnly)
 app.use('/api/delete', sameOriginOnly)
 app.use('/api/make-room', sameOriginOnly)
+// Starting an upload, making a collection or reading text spend this
+// service's quota and third-party budget, so a page the user visits must not
+// trigger them either. curl, the CLI and agents send no Origin and pass.
+app.use('/upload/*', sameOriginOnly)
+app.use('/api/upload', sameOriginOnly)
+app.use('/api/doc/presign', sameOriginOnly)
+app.use('/api/doc/multipart', sameOriginOnly)
+app.use('/api/collection', sameOriginOnly)
+app.use('/api/ocr/*', sameOriginOnly)
 
 // ---- Agent-facing errors: a stable `error` code, the numbers behind it, and
 // the next step in `hint`, so a model can recover without reading the docs.

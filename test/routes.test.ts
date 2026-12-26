@@ -345,3 +345,37 @@ describe('exact upload admission', () => {
     expect((await forced(5000000001, env.ADMIN_KEY)).status).toBe(413)
   })
  })
+
+describe('cross-origin browser requests', () => {
+  const evil = { origin: 'https://evil.example' }
+
+  it('rejects cross-origin starts of uploads, collections and OCR', async () => {
+    const cases: Array<[string, RequestInit]> = [
+      ['/upload/x.txt', { method: 'PUT', body: new Uint8Array(3), headers: { 'content-length': '3', ...evil } }],
+      ['/api/upload', { method: 'POST', body: new Uint8Array(3), headers: { 'content-type': 'image/png', ...evil } }],
+      ['/api/doc/presign', { method: 'POST', headers: { 'content-type': 'application/json', ...evil }, body: JSON.stringify({ filename: 'a.bin', size: 1 }) }],
+      ['/api/doc/multipart', { method: 'POST', headers: { 'content-type': 'application/json', ...evil }, body: JSON.stringify({ filename: 'a.bin', size: 1 }) }],
+      ['/api/collection', { method: 'POST', headers: { 'content-type': 'application/json', ...evil }, body: JSON.stringify({ ids: ['aaaaaaaa', 'bbbbbbbb'] }) }],
+      ['/api/ocr/aaaaaaaa', { method: 'POST', headers: evil }],
+    ]
+    for (const [path, init] of cases) {
+      expect((await call(path, init)).status, path).toBe(403)
+    }
+  })
+
+  it('still allows requests with no Origin and same-origin browser requests', async () => {
+    expect((await upload('no-origin.txt', 3)).status).toBe(200)
+    const same = { origin: 'https://docs.example' }
+    const put = await call('/upload/same.txt', {
+      method: 'PUT', body: new Uint8Array(3), headers: { 'content-length': '3', ...same },
+    })
+    expect(put.status).toBe(200)
+    const presign = await call('/api/doc/presign', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...same },
+      body: JSON.stringify({ filename: 'same.bin', size: 1 }),
+    })
+    expect(presign.status).toBe(200)
+    const ocr = await call('/api/ocr/aaaaaaaa', { method: 'POST', headers: same })
+    expect(ocr.status).toBe(503) // origin passed; OCR is unconfigured in this env
+  })
+})
