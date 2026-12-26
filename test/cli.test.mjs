@@ -315,6 +315,15 @@ test('CLI make-room says an upload fits only when it knows the size', async (t) 
   }
 })
 
+test('CLI make-room says when a file is too large for the server', async (t) => {
+  const { start } = await setup(t, ({ url, send }) => {
+    if (url !== '/api/make-room') return false
+    send({ error: 'too_large', max: 419430400, hint: 'split or compress the file.' }, 413)
+    return true
+  })
+  await assert.rejects(start('make-room', '500000000'), { code: 2, stderr: 'docshare: make-room: too_large (max 400.0 MB)\ndocshare: hint: split or compress the file.\n' })
+})
+
 test('CLI names every deleted upload, whatever is in its name', async (t) => {
   const evicted = ['clip [1080p].mp4', 'a "b" \\].txt', 'last.txt'].map((filename) => ({ id: 'x', kind: 'doc', filename, size: 1 }))
   const { start } = await setup(t, ({ url, send }) => {

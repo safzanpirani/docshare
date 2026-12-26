@@ -119,6 +119,25 @@ describe('make room', () => {
     expect(await mine()).toHaveLength(3)
   })
 
+  it('deletes nothing for a file that is too large to upload anyway', async () => {
+    for (const n of [1, 2, 3]) await upload(`${n}.txt`, 10, { token: TOKEN })
+    const ask = (bytes: number, headers = {}) => call('/api/make-room', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-owner-token': TOKEN, ...headers },
+      body: JSON.stringify({ bytes }),
+    })
+    env.DOC_DAILY_BYTES = env.MAX_TOTAL_BYTES = '9000000000'
+    const res = await ask(419_430_401)
+    expect(res.status).toBe(413)
+    expect(await res.json()).toMatchObject({ error: 'too_large', max: 419_430_400 })
+    expect(await mine()).toHaveLength(3)
+    // The owner may upload more than others.
+    expect((await ask(5_000_000_000, { 'x-admin-key': 'admin-secret' })).status).toBe(200)
+    expect((await ask(5_000_000_001, { 'x-admin-key': 'admin-secret' })).status).toBe(413)
+    expect((await ask(419_430_400)).status).toBe(200)
+    expect(await mine()).toHaveLength(2)
+  })
+
   // Another person's files share the storage cap but are never candidates, and
   // a request that can't succeed must not delete anything.
   it('never touches other owners and deletes nothing when it cannot fit', async () => {

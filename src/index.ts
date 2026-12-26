@@ -52,6 +52,8 @@ import { addStorageUsed, getStorageUsed, reconcileStorage, withinStorageCap } fr
 // request body at 100MB on Free/Pro. For files larger than this, clients must
 // use the 3-step presigned flow (/api/doc/presign → PUT to R2 → /finalize).
 const SIMPLE_UPLOAD_MAX = 100 * 1024 * 1024
+// What the owner can upload at most, with "force": R2's limit for a single PUT.
+const FORCED_DOC_MAX = 5_000_000_000
 
 // Every part but the last has this size (an R2 rule). 16 MB is a few seconds on
 // a home line, which is what one retry costs, and keeps 5 GB under 300 parts.
@@ -523,6 +525,9 @@ app.post('/api/ocr/:id', async (c) => {
 app.post('/api/doc/presign', (c) => beginUpload(c, false))
 app.post('/api/doc/multipart', (c) => beginUpload(c, true))
 
+const tooLargeBody = (max: number) =>
+  ({ error: 'too_large', max, hint: `Files over ${max} bytes are refused; split or compress the file.` })
+
 async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolean) {
   const ip = clientIp(c.req.raw)
   const { success } = await c.env.DOC_LIMITER.limit({ key: ip })
@@ -551,13 +556,11 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
   if (force && !admin) {
     return c.json({ error: 'admin_required', hint: '--force requires a valid admin key.' }, 403)
   }
-  const maxDoc = force ? 5_000_000_000 : admin ? cfg.maxAdminDocBytes : cfg.maxDocBytes
+  const maxDoc = force ? FORCED_DOC_MAX : admin ? cfg.maxAdminDocBytes : cfg.maxDocBytes
   if (!Number.isSafeInteger(size) || size <= 0) {
     return c.json({ error: 'bad_size', hint: 'Send the exact file size in bytes as a positive number.' }, 400)
   }
-  if (size > maxDoc) {
-    return c.json({ error: 'too_large', max: maxDoc, hint: `Files over ${maxDoc} bytes are refused; split or compress the file.` }, 413)
-  }
+  if (size > maxDoc) return c.json(tooLargeBody(maxDoc), 413)
 
   const charged = !admin
   const ownerTag = await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER))
@@ -1143,6 +1146,9 @@ app.post('/api/make-room', async (c) => {
   }
   const adminCheck = await adminStatus(c)
   if (adminCheck.locked !== undefined) return adminLockedJson(c, adminCheck.locked)
+  // No upload of this size would be accepted, so deleting for it helps nobody.
+  const maxDoc = adminCheck.admin ? FORCED_DOC_MAX : readConfig(c.env).maxDocBytes
+  if (bytes > maxDoc) return c.json(tooLargeBody(maxDoc), 413)
   const result = await makeRoom(c.env, clientIp(c.req.raw), callerOwnerTag, bytes, !adminCheck.admin, dryRun)
   c.header('cache-control', 'no-store')
   if (!result.fits) {

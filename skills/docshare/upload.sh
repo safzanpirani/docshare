@@ -244,7 +244,8 @@ fail_response() { # fail_response <what>
     cannot_make_room)
       hint=$(json_field "$BODY" hint) ;;
     too_large)
-      extra=" (max $(human_size "$(json_field "$BODY" max)"))" ;;
+      extra=" (max $(human_size "$(json_field "$BODY" max)"))"
+      hint=$(json_field "$BODY" hint) ;;
     *) hint=$(json_field "$BODY" hint) ;;
   esac
   # Asking once more would delete what this command has just uploaded.
