@@ -173,8 +173,10 @@ TMPIN=""
 TMPZIP=""
 TMPPOSTER=""
 LANE_PIDS=""
+JOB_LOCK=""
 cleanup() {
   [ -z "$LANE_PIDS" ] || kill $LANE_PIDS 2>/dev/null || true
+  [ -z "$JOB_LOCK" ] || rm -f "$JOB_LOCK"
   rm -f "$HDRCFG" "$TMPIN"
   [ -z "$TMPZIP" ] || rm -rf "$TMPZIP"
   [ -z "$TMPPOSTER" ] || rm -rf "$TMPPOSTER"
@@ -290,6 +292,42 @@ job_dir() { # job_dir <path> <name> <size>
   printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s|%s|%s' "$ENDPOINT" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
 }
 
+# Nothing when the process is gone (or on a system that cannot tell).
+command_of() { # command_of <pid>
+  LC_ALL=C ps -ww -o command= -p "$1" 2>/dev/null || { tr '\0' ' ' <"/proc/$1/cmdline"; } 2>/dev/null || true
+}
+
+# One command at a time sends a file: a second one would mix up the parts. The
+# lock names the process, with its command line because ids are used again.
+lock_job() { # lock_job <name> — locks $job for this process, or stops
+  local lock="$job.lock" held pid line now try
+  mkdir -p "$UNFINISHED"
+  for try in 1 2 3 4 5; do
+    if ( umask 077; set -C; printf '%s %s\n' "$$" "$(command_of $$)" >"$lock" ) 2>/dev/null; then
+      JOB_LOCK=$lock
+      return 0
+    fi
+    held=$(cat "$lock" 2>/dev/null) || continue
+    # Empty: its owner is just writing it, or was killed doing so.
+    [ -n "$held" ] || { sleep 1; held=$(cat "$lock" 2>/dev/null) || continue; }
+    pid=${held%% *}
+    line=${held#* }
+    now=$(command_of "$pid")
+    # Without both command lines, a living id has to do.
+    [ -n "$now" ] && [ -n "$line" ] || { now=""; line=""; kill -0 "$pid" 2>/dev/null || now=gone; }
+    [ "$now" != "$line" ] ||
+      die "$1: another docshare command is already sending this file (process $pid). When it is done, 'docshare ls' shows the link." "$EX_SERVER"
+    # Its process is gone. Move the lock away before deleting it: when two
+    # commands get here, the later one may be holding the first one's new lock.
+    mv "$lock" "$lock.$$" 2>/dev/null || continue
+    [ "$(cat "$lock.$$")" = "$held" ] || mv -n "$lock.$$" "$lock" || true
+    rm -f "$lock.$$"
+  done
+  die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
+}
+
+unlock_job() { rm -f "$JOB_LOCK"; JOB_LOCK=""; }
+
 send_part() { # send_part <n> — uses the variables of send_parts
   local n=$1 try out code
   for (( try = 1; try <= PART_TRIES; try++ )); do
@@ -300,7 +338,7 @@ send_part() { # send_part <n> — uses the variables of send_parts
     code=${out##*$'\n'}
     if [ "$code" = 200 ]; then
       out=$(json_field "$out" etag)
-      if [ -n "$out" ]; then printf '%s' "$out" >"$sent/$n.tmp" && mv "$sent/$n.tmp" "$sent/$n"; return 0; fi
+      if [ -n "$out" ]; then printf '%s' "$out" >"$sent/$n.$$.tmp" && mv "$sent/$n.$$.tmp" "$sent/$n"; return 0; fi
     fi
     # The server does not know this upload, or refuses the part: no retry helps.
     case "$code" in 400|404|410) echo "$code" >"$sent/failed"; return 1 ;; esac
@@ -393,8 +431,9 @@ upload_one() { # upload_one <path> <name>
   [ "${FORCE:-0}" = 1 ] && body="$body,\"force\":true"
   body="$body}"
   job=$(job_dir "$path" "$name" "$size")
+  lock_job "$name"
   # Unfinished uploads end with their 24 hours; so does the memory of them.
-  [ ! -d "$UNFINISHED" ] || find "$UNFINISHED" -mindepth 1 -maxdepth 1 -type d -mmin +1200 -exec rm -rf {} + 2>/dev/null || true
+  find "$UNFINISHED" -mindepth 1 -maxdepth 1 -mmin +1200 -exec rm -rf {} + 2>/dev/null || true
   if [ -s "$job/begin" ]; then
     STATUS=200; BODY=$(cat "$job/begin"); resumed=1
     say "Continuing $name ($(human_size "$size"))"
@@ -442,7 +481,7 @@ upload_one() { # upload_one <path> <name>
       if [ "$why" != network ]; then
         rm -rf "$job"
         # The server forgot an upload from an earlier run: begin again, once.
-        if [ "$resumed" = 1 ]; then say "Starting over"; upload_one "$path" "$name"; return; fi
+        if [ "$resumed" = 1 ]; then say "Starting over"; unlock_job; upload_one "$path" "$name"; return; fi
         die "$name: the server refused part of the file (HTTP $why); run the command again" "$EX_SERVER"
       fi
       die "$name: the connection failed; run the same command again to continue where it stopped" "$EX_SERVER"
@@ -490,8 +529,9 @@ upload_one() { # upload_one <path> <name>
   # Refused for good (a cap, a vanished upload): the parts are of no use then.
   case "$STATUS" in 2*|4*|507) rm -rf "$job" ;; esac
   # The server forgot an upload from an earlier run: begin again, once.
-  case "$resumed$STATUS" in 1400|1404|1410) say "Starting over"; upload_one "$path" "$name"; return ;; esac
+  case "$resumed$STATUS" in 1400|1404|1410) say "Starting over"; unlock_job; upload_one "$path" "$name"; return ;; esac
   ok || fail_response "$name: finalize"
+  unlock_job
   UPLOADED+=("$id")
   [ "$TOGETHER" = 0 ] || return 0
   local address url

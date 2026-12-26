@@ -1,7 +1,8 @@
 // Run with node --test test/cli.test.mjs. Only loopback and a fresh owner account.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -103,6 +104,69 @@ test('CLI starts over when the server no longer knows a finished transfer', asyn
   lost = true
   assert.equal((await start(file)).stdout, `${url}/d/example2/a.txt\n`)
   assert.equal(seen.begun, 2)
+})
+
+test('CLI leaves a file alone while another command sends it, and takes over from a dead one', async (t) => {
+  let hold = true, arrived, release
+  const held = []
+  const waiting = () => new Promise((resolve) => { arrived = resolve })
+  const { dir, file, url, seen, start } = await setup(t, async ({ url, send }) => {
+    if (!hold || !url.startsWith('/api/doc/part/')) return false
+    held.push(() => send({ etag: 'stored' }))
+    arrived()
+    return true
+  })
+  release = () => { hold = false; for (const go of held.splice(0)) go() }
+  const unfinished = join(dir, '.local/state/docshare/unfinished')
+  const locks = async () => (await readdir(unfinished)).filter((name) => name.includes('.lock'))
+
+  let sending = waiting()
+  const first = start(file)
+  await sending
+  await assert.rejects(start(file), (e) => {
+    assert.equal(e.stdout, '')
+    assert.match(e.stderr, new RegExp(`already sending this file \\(process ${first.child.pid}\\).*docshare ls`))
+    return e.code === 2
+  })
+  release()
+  assert.equal((await first).stdout, `${url}/d/example1/a.txt\n`)
+  assert.deepEqual([seen.begun, seen.sent], [1, 1])
+  assert.deepEqual(await readdir(unfinished), [])
+
+  // Killed without a chance to clean up; then its id belongs to another program.
+  for (const reused of [false, true]) {
+    hold = true
+    sending = waiting()
+    const killed = start(file)
+    await sending
+    // Its curl lives on and still holds the output, so wait for the exit alone.
+    killed.child.kill('SIGKILL')
+    await once(killed.child, 'exit')
+    const [lock] = await locks()
+    if (reused) {
+      const old = await readFile(join(unfinished, lock), 'utf8')
+      await writeFile(join(unfinished, lock), old.replace(/^\d+/, String(process.pid)))
+    }
+    hold = false
+    const next = await start(file)
+    assert.match(next.stderr, /Continuing/)
+    assert.equal(next.stdout, `${url}/d/example${seen.begun}/a.txt\n`)
+    assert.deepEqual(await locks(), [])
+    release()
+  }
+  assert.equal(seen.begun, 3)
+})
+
+test('CLI lets one of several simultaneous commands send a file', async (t) => {
+  const { dir, file, seen, start } = await setup(t, async ({ url }) => {
+    if (url.startsWith('/api/doc/part/')) await new Promise((resolve) => setTimeout(resolve, 3000))
+    return false
+  })
+  const unfinished = join(dir, '.local/state/docshare/unfinished')
+  const results = await Promise.allSettled(Array.from({ length: 6 }, () => start(file)))
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+  assert.deepEqual([seen.begun, seen.sent], [1, 1])
+  assert.deepEqual(await readdir(unfinished), [])
 })
 
 test('CLI make-room says an upload fits only when it knows the size', async (t) => {
