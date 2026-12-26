@@ -53,14 +53,15 @@ if (more && mine()) {
   more.querySelector('.items').append(del)
 }
 
-// Send a PDF or a table on to pulp, which opens it from its raw address.
+// Send a PDF or a table on to pulp, which opens it from its raw address. After the
+// # it stays in the browser: whoever reads the address in a server log has the file.
 const PULP = {
   pdf: [['organize', 'Organize pages'], ['compress', 'Compress'], ['edit-text', 'Edit text'], ['split', 'Split']],
   csv: [['csv-to-pdf', 'Convert to PDF']],
 }
 for (const [slug, label] of more ? PULP[cfg.kind] || [] : []) {
   more.querySelector('.items').append(el('a', {
-    href: `https://pulp.subintern.com/${slug}?src=${encodeURIComponent(`${cfg.url}?raw=1`)}`, target: '_blank', rel: 'noopener',
+    href: `https://pulp.subintern.com/${slug}#src=${encodeURIComponent(`${cfg.url}?raw=1`)}`, target: '_blank', rel: 'noopener',
   }, `${label} in pulp`))
 }
 

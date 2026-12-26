@@ -91,6 +91,18 @@ it('deletes all files of a link for everyone, or names those that are still onli
   await vi.waitFor(() => expect(at.href).toBe('/'))
 })
 
+it('hands a table to pulp without telling its server where the file is', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => null })
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+  const menu = new Menu('details')
+  const url = 'https://docs.example/d/a/a%20%26%20b.csv'
+  const { stage } = await openFile({ kind: 'csv', url }, menu)
+  await vi.waitFor(() => expect(stage.textContent).toContain('could not be opened here'))
+  const link = new URL(menu.items.children[0].attributes.href)
+  expect(link.origin + link.pathname + link.search).toBe('https://pulp.subintern.com/csv-to-pdf')
+  expect(new URLSearchParams(link.hash.slice(1)).get('src')).toBe(`${url}?raw=1`) // as pulp reads it
+})
+
 it('says that only the first part of a text is there, and loads it again on request', async () => {
   const get = vi.fn(async () => { throw new TypeError('Failed to fetch') })
   vi.stubGlobal('fetch', get)
