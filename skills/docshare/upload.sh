@@ -175,10 +175,12 @@ TMPZIP=""
 TMPPOSTER=""
 LANE_PIDS=""
 JOB_LOCK=""
+GUARD=""
 LINKS=() # with --together: finished files, until one link shows them all
 cleanup() {
   [ -z "$LANE_PIDS" ] || kill $LANE_PIDS 2>/dev/null || true
-  [ -z "$JOB_LOCK" ] || rm -f "$JOB_LOCK"
+  [ -z "$JOB_LOCK" ] || unlock_job
+  [ -z "$GUARD" ] || leave_guard
   rm -f "$HDRCFG" "$TMPIN"
   [ -z "$TMPZIP" ] || rm -rf "$TMPZIP"
   [ -z "$TMPPOSTER" ] || rm -rf "$TMPPOSTER"
@@ -321,34 +323,71 @@ command_of() { # command_of <pid>
 
 # One command at a time sends a file: a second one would mix up the parts. The
 # lock names the process, with its command line because ids are used again.
-lock_job() { # lock_job <name> — locks $job for this process, or stops
-  local lock="$job.lock" held pid line now try
-  mkdir -p "$UNFINISHED"
-  for try in 1 2 3 4 5; do
-    if ( umask 077; set -C; printf '%s %s\n' "$$" "$(command_of $$)" >"$lock" ) 2>/dev/null; then
-      JOB_LOCK=$lock
-      return 0
+
+# Judging a lock and replacing it must be one step, or two commands both take
+# over from a dead one. So both happen only while holding this directory.
+enter_guard() {
+  local guard="$UNFINISHED.guard" now seen="" same=0
+  mkdir -p "$UNFINISHED" || return 1
+  until mkdir "$guard" 2>/dev/null; do
+    now=$(change_time "$guard" 2>/dev/null) || now=""
+    [ "$now" = "$seen" ] || { seen=$now; same=0; }
+    same=$(( same + 1 ))
+    if [ "$same" = 100 ]; then
+      # Not there, and yet it cannot be made: no space, or not allowed.
+      [ -n "$now" ] || return 1
+      # It is held for a moment only, so its command was killed in that moment.
+      # Of all who wait, one removes it: the next may be holding a new one.
+      if mkdir "$guard.old" 2>/dev/null; then
+        [ "$(change_time "$guard" 2>/dev/null)" != "$seen" ] || rmdir "$guard" 2>/dev/null || true
+        rmdir "$guard.old"
+      fi
     fi
-    held=$(cat "$lock" 2>/dev/null) || continue
-    # Empty: its owner is just writing it, or was killed doing so.
-    [ -n "$held" ] || { sleep 1; held=$(cat "$lock" 2>/dev/null) || continue; }
-    pid=${held%% *}
-    line=${held#* }
-    now=$(command_of "$pid")
-    # Without both command lines, a living id has to do.
-    [ -n "$now" ] && [ -n "$line" ] || { now=""; line=""; kill -0 "$pid" 2>/dev/null || now=gone; }
-    [ "$now" != "$line" ] ||
-      die "$1: another docshare command is already sending this file (process $pid). When it is done, 'docshare ls' shows the link." "$EX_SERVER"
-    # Its process is gone. Move the lock away before deleting it: when two
-    # commands get here, the later one may be holding the first one's new lock.
-    mv "$lock" "$lock.$$" 2>/dev/null || continue
-    [ "$(cat "$lock.$$")" = "$held" ] || mv -n "$lock.$$" "$lock" || true
-    rm -f "$lock.$$"
+    [ "$same" -lt 200 ] || return 1
+    sleep 0.1
   done
-  die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
+  GUARD=$guard
+}
+leave_guard() { rmdir "$GUARD" 2>/dev/null || true; GUARD=""; }
+
+job_owner() { # job_owner <job> — prints the process that is sending it, if any
+  local held pid line now
+  held=$(cat "$1.lock" 2>/dev/null) && [ -n "$held" ] || return 1
+  pid=${held%% *}
+  line=${held#* }
+  now=$(command_of "$pid")
+  # Without both command lines, a living id has to do.
+  if [ -n "$now" ] && [ -n "$line" ]; then [ "$now" = "$line" ] || return 1
+  else kill -0 "$pid" 2>/dev/null || return 1; fi
+  printf '%s' "$pid"
 }
 
-unlock_job() { rm -f "$JOB_LOCK"; JOB_LOCK=""; }
+# Unfinished uploads end with their 24 hours; so does the memory of them. One
+# that is still being sent stays: a laptop may have slept in the middle of it.
+forget_old_jobs() {
+  local old
+  find "$UNFINISHED" -mindepth 1 -maxdepth 1 -mmin +1200 2>/dev/null | while IFS= read -r old; do
+    job_owner "${old%.lock}" >/dev/null || rm -rf "$old"
+  done || true
+}
+
+lock_job() { # lock_job <name> — locks $job for this process, or stops
+  local owner
+  enter_guard || die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
+  if owner=$(job_owner "$job"); then
+    die "$1: another docshare command is already sending this file (process $owner). When it is done, 'docshare ls' shows the link." "$EX_SERVER"
+  fi
+  forget_old_jobs
+  JOB_LOCK="$job.lock"
+  ( umask 077; printf '%s %s\n' "$$" "$(command_of $$)" >"$JOB_LOCK" ) 2>/dev/null || die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
+  leave_guard
+}
+
+# Needs no guard: no command replaces the lock of a living process.
+unlock_job() {
+  case "$(cat "$JOB_LOCK" 2>/dev/null)" in "$$ "*) rm -f "$JOB_LOCK" ;; esac
+  JOB_LOCK=""
+}
 
 cannot_save() { # cannot_save <name>
   die "$1: cannot save the progress in $UNFINISHED. Is the disk full? Free some space, then run the same command again to continue" "$EX_SERVER"
@@ -486,8 +525,6 @@ upload_one() { # upload_one <path> <name>
   job=$(job_dir "$path" "$name" "$size")
   changed=$(change_time "$path")
   lock_job "$name"
-  # Unfinished uploads end with their 24 hours; so does the memory of them.
-  find "$UNFINISHED" -mindepth 1 -maxdepth 1 -mmin +1200 -exec rm -rf {} + 2>/dev/null || true
   if [ -s "$job/begin" ]; then
     STATUS=200; BODY=$(cat "$job/begin"); resumed=1
     case " ${UPLOADED[*]-} " in

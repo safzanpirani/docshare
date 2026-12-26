@@ -84,14 +84,13 @@ async function setup(t, answer) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => { server.closeAllConnections(); server.close() })
   const url = `http://127.0.0.1:${server.address().port}`
+  const env = { PATH: process.env.PATH, HOME: dir, DOCSHARE_ENDPOINT: url, DOCSHARE_OWNER_TOKEN: 'test-owner-token-only' }
   const start = (...args) => {
-    const done = promisify(execFile)('bash', ['skills/docshare/upload.sh', ...args], {
-      env: { PATH: process.env.PATH, HOME: dir, DOCSHARE_ENDPOINT: url, DOCSHARE_OWNER_TOKEN: 'test-owner-token-only' }, timeout: 20000,
-    })
+    const done = promisify(execFile)('bash', ['skills/docshare/upload.sh', ...args], { env, timeout: 60000 })
     done.catch(() => undefined) // the test awaits it later
     return done
   }
-  return { dir, file, url, seen, start }
+  return { dir, file, url, seen, start, env }
 }
 
 test('CLI starts over when the server no longer knows a finished transfer', async (t) => {
@@ -260,6 +259,67 @@ test('CLI lets one of several simultaneous commands send a file', async (t) => {
   const results = await Promise.allSettled(Array.from({ length: 6 }, () => start(file)))
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
   assert.deepEqual([seen.begun, seen.sent], [1, 1])
+  assert.deepEqual(await readdir(unfinished), [])
+})
+
+test('CLI lets one of several simultaneous commands take over from a dead one', async (t) => {
+  let arrived, allRefused, refused = 0
+  const sending = new Promise((resolve) => { arrived = resolve })
+  const others = new Promise((resolve) => { allRefused = resolve })
+  const { dir, file, seen, start, env } = await setup(t, async ({ url, seen }) => {
+    // The first one is killed before it gets an answer.
+    if (url.startsWith('/api/doc/part/') && seen.sent === 1) return arrived() ?? true
+    // Until the others have given up, or two are sending and never will.
+    if (url === '/api/doc/finalize') await Promise.race([others, new Promise((resolve) => setTimeout(resolve, 15_000))])
+    return false
+  })
+  const unfinished = join(dir, '.local/state/docshare/unfinished')
+  const killed = start(file)
+  await sending
+  killed.child.kill('SIGKILL')
+  await once(killed.child, 'exit')
+  assert.equal((await readdir(unfinished)).filter((name) => name.endsWith('.lock')).length, 1)
+  // One was even killed while it looked at the locks.
+  await mkdir(`${unfinished}.guard`)
+
+  // A busy machine: some time passes between reading a lock and acting on it.
+  const bin = join(dir, 'bin')
+  await mkdir(bin)
+  await writeFile(join(bin, 'cat'), '#!/bin/bash\n/bin/cat "$@"; e=$?\ncase "$1" in *.lock*) sleep 0.$(( RANDOM % 8 )) ;; esac\nexit $e\n', { mode: 0o755 })
+  env.PATH = `${bin}:${env.PATH}`
+  const runs = Array.from({ length: 6 }, () => start(file))
+  for (const run of runs) run.catch(() => { if (++refused === 5) allRefused() })
+  const results = await Promise.allSettled(runs)
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+  assert.deepEqual([seen.begun, seen.sent], [1, 2])
+  assert.deepEqual(await readdir(join(unfinished, '..')), ['unfinished'])
+  assert.deepEqual(await readdir(unfinished), [])
+})
+
+test('CLI forgets uploads after a day, but not one that another command is still sending', async (t) => {
+  let release, arrived
+  const sending = new Promise((resolve) => { arrived = resolve })
+  const { dir, file, url, seen, start } = await setup(t, async ({ url, seen }) => {
+    if (seen.sent !== 1 || !url.startsWith('/api/doc/part/')) return false
+    await new Promise((resolve) => { release = resolve; arrived() })
+    return false
+  })
+  const unfinished = join(dir, '.local/state/docshare/unfinished')
+  const first = start(file)
+  await sending
+  await mkdir(join(unfinished, '1-1'))
+  await writeFile(join(unfinished, '1-1.lock'), '999999999 bash upload.sh\n')
+  // The laptop slept for a day.
+  const yesterday = Date.now() / 1000 - 86400
+  for (const name of await readdir(unfinished)) await utimes(join(unfinished, name), yesterday, yesterday)
+  const other = join(dir, 'b.txt')
+  await writeFile(other, 'other')
+  assert.equal((await start(other)).stdout, `${url}/d/example2/b.txt\n`)
+  assert.deepEqual((await readdir(unfinished)).filter((name) => name.startsWith('1-1')), [])
+  await assert.rejects(start(file), /already sending this file/)
+  release()
+  assert.equal((await first).stdout, `${url}/d/example1/a.txt\n`)
+  assert.deepEqual([seen.begun, seen.sent], [2, 2])
   assert.deepEqual(await readdir(unfinished), [])
 })
 
