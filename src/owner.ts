@@ -23,8 +23,14 @@ export const OWNER_TOKEN_HEADER = 'x-owner-token'
 // absurdly long header can't be used to bloat stored metadata.
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
 
+// Examples that have appeared in public docs. Copying one verbatim would make
+// every reader share a single ownership identity, so they are refused outright.
+const RESERVED_OWNER_TOKENS: Record<string, true> = {
+  'my-agent-token-0123456789': true,
+}
+
 export function isValidOwnerToken(token: string): boolean {
-  return TOKEN_PATTERN.test(token)
+  return TOKEN_PATTERN.test(token) && !Object.hasOwn(RESERVED_OWNER_TOKENS, token)
 }
 
 async function sha256Hex(input: string): Promise<string> {

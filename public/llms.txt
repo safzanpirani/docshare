@@ -40,7 +40,8 @@ as `x-owner-token` on every call. It is how docshare knows which uploads are
 yours, so you can list, delete, and make room later.
 
 ```bash
-T=my-agent-token-0123456789
+# make a random token once and keep it; never reuse an example from a doc
+T=$(openssl rand -hex 24)
 # upload, get JSON back (id, url, rawUrl, expiresAt)
 curl -sT build.log -H "x-owner-token: $T" -H 'accept: application/json' \
   https://docs.safzan.dev/upload/build.log

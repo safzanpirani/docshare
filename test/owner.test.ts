@@ -118,3 +118,12 @@ describe('ownsItem', () => {
     })).toBe(false)
   })
 })
+
+describe('documented example tokens', () => {
+  // The public docs used to show a literal token; copying it makes everyone
+  // who follows the recipe share one ownership identity.
+  it('refuses the example token published in the docs', async () => {
+    expect(isValidOwnerToken('my-agent-token-0123456789')).toBe(false)
+    expect(await ownerTagFrom('my-agent-token-0123456789')).toBeUndefined()
+  })
+})
