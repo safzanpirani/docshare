@@ -176,7 +176,15 @@ describe('make room ownership', () => {
       body: JSON.stringify({ bytes: 500_000 }),
     })
     expect(res.status).toBe(409)
-    expect(await (await call('/api/mine')).json()).toMatchObject({ items: [{ filename: 'untagged.bin' }] })
+    expect(await (await call('/api/mine')).json()).toMatchObject({ items: [] })
+  })
+
+  it('allows an upload without a token but nobody lists or owns it by IP', async () => {
+    const res = await upload('untagged.bin', 5)
+    expect(res.status).toBe(200)
+    expect(await (await call('/api/mine')).json()).toMatchObject({ items: [] })
+    expect(await mine(TOKEN)).toEqual([])
+    expect(await mine(OTHER_TOKEN, OTHER_IP)).toEqual([])
   })
 
   it('requires an owner token', async () => {
@@ -187,14 +195,13 @@ describe('make room ownership', () => {
 })
 
 describe('/api/mine matchedBy', () => {
-  it('labels token matches apart from same-IP untagged uploads', async () => {
+  it('lists token uploads and never an untagged one from the same address', async () => {
     await upload('untagged.txt', 5)
     await upload('tagged.txt', 5, { token: TOKEN })
     const res = await call('/api/mine', { headers: { 'x-owner-token': TOKEN } })
     const { items } = await res.json() as { items: Array<{ filename: string; matchedBy: string }> }
     expect(Object.fromEntries(items.map((i) => [i.filename, i.matchedBy]))).toEqual({
       'tagged.txt': 'token',
-      'untagged.txt': 'ip',
     })
   })
 })

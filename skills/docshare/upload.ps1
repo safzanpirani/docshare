@@ -300,7 +300,7 @@ function Invoke-Ls {
   if ($items.Count -eq 0) { [Console]::Error.WriteLine('docshare: no uploads'); return }
   foreach ($i in $items) {
     $label = if ($i.kind -eq 'image') { "image.$($i.format)" } else { $i.filename }
-    $note = if ($i.matchedBy -eq 'token') { '' } else { "`t(same IP, not your token)" }
+    $note = if ($i.matchedBy -eq 'token') { '' } else { "`t(not made with your token)" }
     "{0}`t{1}`t{2}`t{3}`t{4}{5}" -f $i.id, (Format-Size $i.size), (Format-Left $i.expiresAt), $label, $i.url, $note
   }
 }
@@ -319,9 +319,8 @@ function Invoke-Rm($Refs) {
   if ($All) {
     $r = Invoke-Api 'Get' '/api/mine' $null
     if (-not (Test-Ok $r)) { Fail 'rm -All' $r }
-    # Only uploads made with this owner token. /api/mine also lists untagged
-    # uploads from the same public IP, which can belong to someone else on the
-    # network (or to you from another tool); those need an explicit `rm <id>`.
+    # Only uploads made with this owner token. With an admin key /api/mine
+    # lists everyone's uploads too; those need an explicit `rm <id>`.
     $items = @($r.Body.items | Where-Object { $null -ne $_ })
     $ids = @($items | Where-Object { $_.matchedBy -eq 'token' } | ForEach-Object { $_.id })
     $skipped = $items.Count - $ids.Count

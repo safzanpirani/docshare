@@ -872,9 +872,9 @@ const MINE_FETCH_CONCURRENCY = 50
 const ABANDONED_PRESIGN_MS = 30 * 60 * 1000
 
 type OwnedItem = RoomCandidate & {
-  // Matched by the caller's owner token, not by the legacy IP fallback.
+  // Matched by the caller's owner token; admin matches everything.
   byToken: boolean
-  matchedBy: 'token' | 'ip' | 'admin'
+  matchedBy: 'token' | 'admin'
   contentType: string
   expiresAt: number
   url: string
@@ -890,13 +890,12 @@ async function listOwned(
 ): Promise<OwnedItem[]> {
   const cfg = readConfig(env)
   const callerIpTag = await hashIp(ip)
-  const owns = (itemOwnerTag: unknown, itemUploaderTag: unknown) =>
-    ownsItem({ admin, itemOwnerTag, itemUploaderTag, callerOwnerTag, callerIpTag })
+  const owns = (itemOwnerTag: unknown) =>
+    ownsItem({ admin, itemOwnerTag, callerOwnerTag })
   // How the caller came to own an item. Clients must not bulk-delete anything
-  // but 'token' matches: an 'ip' match can be a stranger behind the same NAT.
-  const matchedBy = (itemOwnerTag: unknown, itemUploaderTag: unknown): OwnedItem['matchedBy'] => {
+  // but 'token' matches: admin sees all uploads but they are not the caller's.
+  const matchedBy = (itemOwnerTag: unknown): OwnedItem['matchedBy'] => {
     if (callerOwnerTag && itemOwnerTag === callerOwnerTag) return 'token'
-    if (!itemOwnerTag && itemUploaderTag === callerIpTag) return 'ip'
     return 'admin'
   }
 
@@ -926,7 +925,7 @@ async function listOwned(
     for (const entry of metas) {
       if (!entry) continue
       const { key, meta } = entry
-      if (!owns(meta.ownerTag, meta.uploaderTag)) continue
+      if (!owns(meta.ownerTag)) continue
       const id = key.slice('meta/'.length).replace(/\.json$/, '')
       const filename = meta.filename || id
       const finalized = meta.finalized === true
@@ -934,7 +933,7 @@ async function listOwned(
       items.push({
         kind: 'doc', id, filename, finalized,
         byToken: !!callerOwnerTag && meta.ownerTag === callerOwnerTag,
-        matchedBy: matchedBy(meta.ownerTag, meta.uploaderTag),
+        matchedBy: matchedBy(meta.ownerTag),
         contentType: meta.contentType || 'application/octet-stream',
         // Only finalized docs are counted against the storage cap.
         size: finalized ? nonNegative(meta.size) : 0,
@@ -962,12 +961,12 @@ async function listOwned(
       if (!parsed) continue
       const { id, format } = parsed
       const cm = obj.customMetadata || {}
-      if (!owns(cm.ownerTag, cm.uploaderTag)) continue
+      if (!owns(cm.ownerTag)) continue
       const uploadedAt = Number(cm.uploadedAt) || 0
       items.push({
         kind: 'image', id, format, filename: `${id}.${format}`, finalized: true,
         byToken: !!callerOwnerTag && cm.ownerTag === callerOwnerTag,
-        matchedBy: matchedBy(cm.ownerTag, cm.uploaderTag),
+        matchedBy: matchedBy(cm.ownerTag),
         contentType: contentTypeFor(format),
         size: obj.size || 0,
         chargedSize: 0,

@@ -133,13 +133,13 @@ matter:
   Deleting a doc you uploaded today refunds that day's quota.
 - GET /api/mine — list uploads you can claim. Ownership is proved by the
   `x-owner-token` header (any opaque 16–128 char `[A-Za-z0-9_-]` secret you
-  mint and reuse); uploads made while sending it are listed back to you. Sent
-  no token? You get the uploads made from your IP that carry no owner token.
-  Each item has `matchedBy`: `token` (made with your token), `ip` (an untagged
-  upload from your public IP, which may be someone else's on a shared network),
-  or `admin`. Only bulk-delete `token` items.
-  Browsers may only call this (and the delete and make-room endpoints) from
-  the app's own origin.
+  mint and reuse); uploads made while sending it are listed back to you.
+  Uploads made without a token are still accepted, but they have no owner:
+  nobody lists or claims them by IP, and they expire in 24 h. Each item has
+  `matchedBy`: `token` (made with your token) or `admin` (all uploads, with
+  the admin key). Only bulk-delete `token` items.
+  Browsers may only call starting uploads, `/api/collection`, `/api/ocr`, this
+  endpoint, the delete and make-room endpoints from the app's own origin.
 
 ## Limits
 

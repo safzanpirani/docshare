@@ -57,22 +57,17 @@ export async function ownerTagFrom(
 // Ownership test used by /api/mine.
 //
 // - admin sees everything.
-// - an object carrying an ownerTag matches only the holder of that token. This
-//   is the case that closes the shared-NAT leak: IP is deliberately not
-//   consulted, so a co-NAT'd stranger never matches.
-// - an object with no ownerTag is legacy; fall back to the IP tag.
+// - an object carrying an ownerTag matches only the holder of that token.
+// - an object with no ownerTag has no owner. IP is deliberately not consulted:
+//   behind CGNAT a public address is thousands of unrelated people, so an
+//   upload made without a token is never listed or claimed by address.
 export function ownsItem(opts: {
   admin: boolean
   itemOwnerTag: unknown
-  itemUploaderTag: unknown
   callerOwnerTag: string | undefined
-  callerIpTag: string
 }): boolean {
   if (opts.admin) return true
 
   const itemOwner = typeof opts.itemOwnerTag === 'string' ? opts.itemOwnerTag : undefined
-  if (itemOwner) return opts.callerOwnerTag === itemOwner
-
-  const itemUploader = typeof opts.itemUploaderTag === 'string' ? opts.itemUploaderTag : undefined
-  return !!itemUploader && itemUploader === opts.callerIpTag
+  return !!opts.callerOwnerTag && !!itemOwner && opts.callerOwnerTag === itemOwner
 }

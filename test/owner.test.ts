@@ -42,16 +42,13 @@ describe('ownerTagFrom', () => {
 })
 
 describe('ownsItem', () => {
-  const IP_TAG = 'ip-tag-of-caller'
   const OWNER_TAG = 'owner-tag-of-caller'
 
   it('lets admin see everything', () => {
     expect(ownsItem({
       admin: true,
       itemOwnerTag: 'someone-else',
-      itemUploaderTag: 'another-ip',
       callerOwnerTag: OWNER_TAG,
-      callerIpTag: IP_TAG,
     })).toBe(true)
   })
 
@@ -59,21 +56,12 @@ describe('ownsItem', () => {
     expect(ownsItem({
       admin: false,
       itemOwnerTag: OWNER_TAG,
-      itemUploaderTag: 'any-ip',
       callerOwnerTag: OWNER_TAG,
-      callerIpTag: IP_TAG,
     })).toBe(true)
-  })
-
-  // The CGNAT leak this whole module exists to close: same public IP, different
-  // person. Before owner tokens this returned true.
-  it('denies a co-NAT stranger even when the IP tag matches', () => {
     expect(ownsItem({
       admin: false,
       itemOwnerTag: 'stranger-owner-tag',
-      itemUploaderTag: IP_TAG,
       callerOwnerTag: OWNER_TAG,
-      callerIpTag: IP_TAG,
     })).toBe(false)
   })
 
@@ -81,40 +69,23 @@ describe('ownsItem', () => {
     expect(ownsItem({
       admin: false,
       itemOwnerTag: OWNER_TAG,
-      itemUploaderTag: IP_TAG,
       callerOwnerTag: undefined,
-      callerIpTag: IP_TAG,
     })).toBe(false)
   })
 
-  // Legacy objects (uploaded before owner tokens shipped) carry no ownerTag.
-  // They keep the old IP behaviour so nobody's list empties mid-day; TTL
-  // retires them within a day.
-  it('falls back to IP matching for legacy items without an ownerTag', () => {
+  // An upload made without an owner token has no owner. Sharing a public IP
+  // is not ownership: behind CGNAT that address is thousands of people.
+  it('denies an untagged upload to anyone by IP', () => {
     expect(ownsItem({
       admin: false,
       itemOwnerTag: undefined,
-      itemUploaderTag: IP_TAG,
-      callerOwnerTag: OWNER_TAG,
-      callerIpTag: IP_TAG,
-    })).toBe(true)
-
-    expect(ownsItem({
-      admin: false,
-      itemOwnerTag: undefined,
-      itemUploaderTag: 'a-different-ip',
-      callerOwnerTag: OWNER_TAG,
-      callerIpTag: IP_TAG,
+      callerOwnerTag: undefined,
     })).toBe(false)
-  })
 
-  it('denies items with neither tag', () => {
     expect(ownsItem({
       admin: false,
       itemOwnerTag: undefined,
-      itemUploaderTag: undefined,
       callerOwnerTag: OWNER_TAG,
-      callerIpTag: IP_TAG,
     })).toBe(false)
   })
 })

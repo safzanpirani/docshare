@@ -114,10 +114,9 @@ The script creates an owner token once in `~/.config/docshare/owner-token`
 The token is what lets `ls`, `rm --all`, and `make-room` find your uploads
 later. Keep it private. `DOCSHARE_OWNER_TOKEN` overrides it.
 
-`ls` also shows untagged uploads from the same public IP, marked
-`(same IP, not your token)`. Those may belong to someone else on the network,
-or to the user from the web UI or a plain `curl`. `rm --all` and make-room
-skip them. Delete one only by explicit id, and only when you know whose it is.
+Uploads made without an owner token (a plain `curl`, or the web UI before it
+minted one) have no owner, so `ls` never lists them. `rm` by explicit id still
+works on one when you know whose it is; they expire in 24 h like everything else.
 
 ## Sending a file to Safzan on Telegram
 

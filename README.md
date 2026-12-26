@@ -243,9 +243,9 @@ delete its own uploads to free space:
   either upload route, does the same inline and lists what it removed in
   `evicted` (and the `x-docshare-evicted` header).
 
-Only uploads made with the caller's `x-owner-token` are candidates. Untagged
-uploads that `/api/mine` matches by IP are never deleted this way, and the
-admin key does not widen the set. A call without a token gets
+Only uploads made with the caller's `x-owner-token` are candidates. Uploads
+made without a token have no owner and are never listed or deleted by IP, and
+the admin key does not widen the set. A call without a token gets
 `400 owner_token_required`.
 For daily caps, only completed docs uploaded today from the caller's IP count,
 because only those refund that counter. Presigning without completing an upload
@@ -260,19 +260,22 @@ token as the uploader.
 
 Uploads are attributed by an **owner token**: an opaque secret the client mints
 once and sends as `x-owner-token` on every upload. The server stores only its
-SHA-256, and `/api/mine` returns the uploads whose stored hash matches. Clients
-that send no token (curl, agents) fall back to being matched by IP hash. Each
-item carries `matchedBy` (`token`, `ip`, or `admin`); clients should bulk-delete
-only `token` items, since an `ip` match may be a stranger's upload behind the
-same NAT.
+SHA-256, and `/api/mine` returns the uploads whose stored hash matches. An
+upload made without a token is still accepted and readable by its link, but it
+has no owner: `/api/mine` never lists it and no one can claim or bulk-delete it
+by IP. Each item carries `matchedBy` (`token`, or `admin` with the admin key);
+clients should bulk-delete only `token` items.
 
 The token exists because IP alone is not an identity: behind CGNAT, a corporate
 NAT, or a mobile carrier, unrelated people share a public IP and would otherwise
 see — and be able to delete — each other's uploads.
 
-`/api/mine`, `/api/delete`, `/api/make-room` and `DELETE` on share URLs reject browser requests carrying a
-cross-origin `Origin` header, so a page a user happens to visit cannot enumerate
-their uploads. Requests with no `Origin` (curl, agents) are unaffected.
+Starting an upload (`PUT /upload/:filename`, `POST /api/upload`,
+`/api/doc/presign`, `/api/doc/multipart`), `/api/collection`, `/api/ocr/:id`,
+`/api/mine`, `/api/delete`, `/api/make-room` and `DELETE` on share URLs reject
+browser requests carrying a cross-origin `Origin` header, so a page a user
+happens to visit cannot make their browser start uploads or enumerate their
+uploads. Requests with no `Origin` (curl, agents, native apps) are unaffected.
 
 APK downloads use `application/vnd.android.package-archive`.
 

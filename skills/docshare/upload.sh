@@ -630,7 +630,7 @@ cmd_ls() {
       "$( [ "$kind" = image ] && echo "image.$(json_field "$item" format)" || json_field "$item" filename)" \
       "$(json_field "$item" url)" \
       "$(address_of "$(json_field "$item" id)")" \
-      "$( [ "$(json_field "$item" matchedBy)" = token ] || printf '\t(same IP, not your token)' )"
+      "$( [ "$(json_field "$item" matchedBy)" = token ] || printf '\t(not made with your token)' )"
   done <<<"$items"
 }
 
@@ -723,9 +723,8 @@ cmd_rm() {
     shift
   done
   if [ "$all" = 1 ]; then
-    # Only uploads made with this owner token. /api/mine also lists untagged
-    # uploads from the same public IP, which can belong to someone else on the
-    # network (or to you from another tool); those need an explicit `rm <id>`.
+    # Only uploads made with this owner token. With an admin key /api/mine
+    # lists everyone's uploads too; those need an explicit `rm <id>`.
     local skipped=0
     api GET /api/mine
     ok || fail_response "rm --all"
