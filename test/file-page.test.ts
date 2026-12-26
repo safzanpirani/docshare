@@ -75,6 +75,37 @@ it('says that only the first part of a text is there, and loads it again on requ
   expect(stage.textContent).toBe('first linesOnly the first part could be loaded. Try again')
 })
 
+it('leaves the middle of a large log open until all of the next part has arrived', async () => {
+  vi.stubGlobal('document', { createElement: (tag: string) => new Fake(tag) })
+  // @ts-expect-error plain JavaScript, bundled by scripts/build.mjs
+  const { Lines } = await import('../client/view/lines.js')
+  const MB = 1024 * 1024
+  const view = { cfg: { path: '/d/a/a.log' }, end: { from: 14 * MB }, append: vi.fn() }
+  const gap = Lines.prototype.gap.call(view) as Fake
+  const more = gap.all().find((n) => n.tag === 'button' && n.textContent === 'Load 8 MB more') as Fake & { disabled: boolean }
+  const get = vi.fn()
+  vi.stubGlobal('fetch', get)
+  const press = async (says: string) => {
+    more.dispatchEvent(new Event('click'))
+    expect(more.disabled).toBe(true)
+    await vi.waitFor(() => expect(more.disabled).toBe(false))
+    expect(gap.textContent).toContain(says)
+    expect(view.append).not.toHaveBeenCalled()
+  }
+  get.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  await press('10 MB not loaded. Loading failed, try again.')
+  get.mockResolvedValueOnce(new Response(new Uint8Array(5), { status: 206 }))
+  await press('Loading failed, try again.')
+  get.mockResolvedValueOnce(new Response('This link has ended', { status: 410 }))
+  await press('This link has ended.')
+  get.mockResolvedValueOnce(new Response(new Uint8Array(8 * MB), { status: 206 }))
+  more.dispatchEvent(new Event('click'))
+  await vi.waitFor(() => expect(view.append).toHaveBeenCalledOnce())
+  expect(view.append.mock.calls[0][0]).toHaveLength(8 * MB)
+  expect(view.append.mock.calls[0][1]).toBe(12 * MB)
+  expect(get.mock.calls.map(([, init]) => init.headers.range)).toEqual(Array(4).fill(`bytes=${4 * MB}-${12 * MB - 1}`))
+})
+
 it('offers the download when a file of unknown kind breaks off before its text arrives', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('plain words')).mockRejectedValue(new TypeError('Failed to fetch')))
   const { stage } = await openFile({ kind: 'file' }, new Fake('div'))

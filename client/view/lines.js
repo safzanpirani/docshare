@@ -199,13 +199,25 @@ export class Lines {
   gap() {
     const from = this.next ?? 4 * 1024 * 1024, missing = this.end.from - from
     const say = `${(missing / 1024 / 1024).toFixed(missing < 1e7 ? 1 : 0)} MB not loaded`
+    const status = el('span', { role: 'status' }, say)
     const more = button('Load 8 MB more', async () => {
       more.disabled = true
+      status.textContent = say
       const to = Math.min(this.end.from, from + 8 * 1024 * 1024)
-      const res = await fetch(`${this.cfg.path}?raw=1`, { headers: { range: `bytes=${from}-${to - 1}` } })
-      this.append(new Uint8Array(await res.arrayBuffer()), to)
+      let ended = false
+      try {
+        const res = await fetch(`${this.cfg.path}?raw=1`, { headers: { range: `bytes=${from}-${to - 1}` } })
+        ended = res.status === 404 || res.status === 410
+        const bytes = res.status === 206 ? new Uint8Array(await res.arrayBuffer()) : undefined
+        if (bytes?.length !== to - from) throw new Error(`HTTP ${res.status}, ${bytes?.length ?? 'no'} bytes`)
+        this.append(bytes, to)
+      } catch (e) {
+        console.error(e)
+        status.textContent = `${say}. ${ended ? 'This link has ended.' : 'Loading failed, try again.'}`
+        more.disabled = false
+      }
     })
-    return el('div', { class: 'skipped' }, say, more, button('Go to the end', () => scrollTo(0, document.body.scrollHeight)))
+    return el('div', { class: 'skipped' }, status, more, button('Go to the end', () => scrollTo(0, document.body.scrollHeight)))
   }
   append(bytes, to) {
     // Parts are cut anywhere, so join the last half line with this part.
