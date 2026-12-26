@@ -61,6 +61,25 @@ it('takes a full storage at the end as final and forgets the upload', async () =
   } finally { vi.unstubAllGlobals() }
 })
 
+it('starts over only once when the browser cannot forget an upload the server has dropped', async () => {
+  const file = new File(['abcdef'], 'clip.mp4', { lastModified: 1 })
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc'))
+  const job = { id: 'old', at: Date.now(), partSize: 3, parts: 2, etags: { 1: 'x' }, hashes: { 1: btoa(String.fromCharCode(...new Uint8Array(hash))) } }
+  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ 'clip.mp4|6|1': job }), setItem: () => { throw new Error('quota') } })
+  const sent: string[] = []
+  vi.stubGlobal('XMLHttpRequest', class {
+    upload = {}; status = 404; responseText = '{"error":"not_found"}'
+    onload = () => {}
+    open(_method: string, url: string) { sent.push(url) }
+    setRequestHeader() {}
+    send() { if (sent.length > 5) throw new Error('endless'); this.onload() }
+  })
+  const begin = vi.fn(async () => ({ id: 'new', uploadId: 'u', partSize: 6, parts: 1 }))
+  await expect(sendFile(file, { begin, signal: new AbortController().signal, onProgress: () => {}, onState: () => {} })).rejects.toMatchObject({ status: 404 })
+  expect(sent).toEqual(['/api/doc/part/old/2', '/api/doc/part/new/1'])
+  expect(begin).toHaveBeenCalledOnce()
+})
+
 it('says that parts are kept only when a next attempt will find them', async () => {
   const file = new File(['abcdef'], 'clip.mp4', { lastModified: 1 })
   let saved = '{}', remembers = true, afterPart1 = () => {}

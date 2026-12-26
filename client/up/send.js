@@ -89,10 +89,10 @@ export async function sendFile(file, options) {
   }
 }
 
-async function send(file, options, mine) {
+async function send(file, options, mine, startOver = false) {
   const { headers, begin, facts, signal, onProgress, onState } = options
   const remember = () => { if (mine) { const all = load(); all[keyOf(file)] = job; save(all) } }
-  let job = mine ? load()[keyOf(file)] : undefined
+  let job = mine && !startOver ? load()[keyOf(file)] : undefined
   if (!usable(job)) job = undefined
   signal.throwIfAborted()
   if (job) {
@@ -170,8 +170,9 @@ async function send(file, options, mine) {
       }
     }
   } catch (e) {
-    // The server no longer knows this upload: start over once.
-    if (resumed && [400, 404, 410].includes(e.status)) { forget(file); return send(file, options, mine) }
+    // The server no longer knows this upload: start over once. A browser may
+    // refuse to forget it, so do not look for it again.
+    if (resumed && [400, 404, 410].includes(e.status)) { forget(file); return send(file, options, mine, true) }
     if (mine && e.status && (e.status < 500 || e.status === 507)) forget(file)
     // Read back, because a browser may refuse to remember anything, or still
     // hold an earlier upload of this file.
