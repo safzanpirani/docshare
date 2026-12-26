@@ -186,6 +186,48 @@ test('CLI sends a file whose permissions or tags change on the way, but not one 
   await assert.rejects(start(file), (e) => e.code === 2 && /file changed during upload/.test(e.stderr))
 })
 
+test('CLI --together shows what is online when it breaks, and sends nothing twice', async (t) => {
+  let broken = 'example3', gone = [], collections = 0, ids
+  const { dir, url, seen, start } = await setup(t, ({ url, body, send }) => {
+    if (url === '/api/doc/finalize' && JSON.parse(body).id === broken) { send({ error: 'interrupted' }, 500); return true }
+    if (url !== '/api/collection') return false
+    collections++
+    ids = JSON.parse(body).ids
+    if (collections === 1) send({ error: 'interrupted' }, 502)
+    else if (gone.length) send({ error: 'not_found', missing: gone }, 404)
+    else send({ id: 'together1', url: 'http://x/c/together1', expiresAt: 9000 })
+    return true
+  })
+  const files = ['a', 'b', 'c'].map((name) => join(dir, `${name}.txt`))
+  for (const f of files) await writeFile(f, f)
+  const empty = join(dir, 'empty.txt')
+  await writeFile(empty, '')
+  await assert.rejects(start('--together', ...files, empty), { code: 65 })
+  assert.equal(seen.begun, 0)
+
+  await assert.rejects(start('--together', ...files), (e) => {
+    assert.equal(e.stdout, '')
+    assert.match(e.stderr, new RegExp(`Already online:\n  ${url}/d/example1/a.txt\n  ${url}/d/example2/b.txt\n$`))
+    return e.code === 2
+  })
+  assert.deepEqual([seen.begun, seen.sent], [3, 3])
+  // The link gets no answer the first time, and then an upload has ended.
+  broken = undefined
+  gone = ['example2']
+  await assert.rejects(start('--together', ...files), (e) => /example1\/a\.txt\n.*example3\/c\.txt\n$/.test(e.stderr) && !/example2/.test(e.stderr))
+  assert.deepEqual([seen.begun, seen.sent, collections], [3, 3, 2])
+  gone = []
+  const { stdout, stderr } = await start('--together', ...files)
+  assert.equal(stdout, 'http://x/c/together1\n')
+  assert.doesNotMatch(stderr, /Already online/)
+  assert.deepEqual(ids, ['example1', 'example4', 'example3'])
+  assert.deepEqual([seen.begun, seen.sent], [4, 4])
+  assert.deepEqual(await readdir(join(dir, '.local/state/docshare/unfinished')), [])
+
+  await start('--together', files[0], files[0])
+  assert.deepEqual(ids, ['example5', 'example6'])
+})
+
 test('CLI says when it cannot save its progress, and continues once it can', async (t) => {
   let full = true, sent
   const { dir, file, url, seen, start } = await setup(t, async ({ url }) => {

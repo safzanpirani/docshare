@@ -175,12 +175,17 @@ TMPZIP=""
 TMPPOSTER=""
 LANE_PIDS=""
 JOB_LOCK=""
+LINKS=() # with --together: finished files, until one link shows them all
 cleanup() {
   [ -z "$LANE_PIDS" ] || kill $LANE_PIDS 2>/dev/null || true
   [ -z "$JOB_LOCK" ] || rm -f "$JOB_LOCK"
   rm -f "$HDRCFG" "$TMPIN"
   [ -z "$TMPZIP" ] || rm -rf "$TMPZIP"
   [ -z "$TMPPOSTER" ] || rm -rf "$TMPPOSTER"
+  if [ ${#LINKS[@]} -gt 0 ]; then
+    echo "docshare: there is no link for all files yet; run the same command again to get it. Already online:" >&2
+    printf '  %s\n' "${LINKS[@]}" >&2
+  fi
 }
 trap cleanup EXIT
 # Without these, bash may leave the upload lanes running after it stops.
@@ -454,6 +459,7 @@ viewer_for() { # viewer_for <name> <mime>
 }
 
 UPLOADED=()
+JOB_DIRS=() # of the same uploads
 upload_one() { # upload_one <path> <name>
   local path=$1 name=$2 size mime body id puturl dlurl progress attempt waited=0
   local route=/api/doc/multipart uploadid="" partsize=0 parts=0 job="" sent="" resumed=0 changed
@@ -473,7 +479,11 @@ upload_one() { # upload_one <path> <name>
   find "$UNFINISHED" -mindepth 1 -maxdepth 1 -mmin +1200 -exec rm -rf {} + 2>/dev/null || true
   if [ -s "$job/begin" ]; then
     STATUS=200; BODY=$(cat "$job/begin"); resumed=1
-    say "Continuing $name ($(human_size "$size"))"
+    case " ${UPLOADED[*]-} " in
+      # The same file twice in one command: one link needs two uploads.
+      *" $(json_field "$BODY" id) "*) rm -rf "$job"; resumed=0 ;;
+      *) say "Continuing $name ($(human_size "$size"))" ;;
+    esac
   fi
   while [ "$resumed" = 0 ]; do
     [ "$route" = /api/doc/presign ] || say "Preparing $name ($(human_size "$size"))"
@@ -574,14 +584,20 @@ upload_one() { # upload_one <path> <name>
     say "Finalize got no answer (HTTP $STATUS); checking completion"
     api POST /api/doc/finalize "$final"
   fi
-  # Refused for good (a cap, a vanished upload): the parts are of no use then.
-  case "$STATUS" in 2*|4*|507) rm -rf "$job" ;; esac
+  case "$STATUS" in
+    # Until one link shows all files, the next run must find the finished ones:
+    # it sends nothing again, and finalize answers the same.
+    2*) [ "$TOGETHER" = 1 ] || rm -rf "$job" ;;
+    # Refused for good (a cap, a vanished upload): the parts are of no use then.
+    4*|507) rm -rf "$job" ;;
+  esac
   # The server forgot an upload from an earlier run: begin again, once.
   case "$resumed$STATUS" in 1400|1404|1410) say "Starting over"; unlock_job; upload_one "$path" "$name"; return ;; esac
   ok || fail_response "$name: finalize"
   unlock_job
   UPLOADED+=("$id")
-  [ "$TOGETHER" = 0 ] || return 0
+  JOB_DIRS+=("$job")
+  if [ "$TOGETHER" = 1 ]; then LINKS+=("$dlurl"); return; fi
   local address url
   address=$(address_of "$id")
   if [ "$JSON" = 1 ]; then
@@ -612,11 +628,21 @@ until_clock() {
 
 # --together: one link for everything this command uploaded.
 print_collection() {
-  local ids url
+  local ids url try i
   ids=$(printf '"%s",' "${UPLOADED[@]}")
-  api POST /api/collection "{\"ids\":[${ids%,}]}"
-  if [ "$STATUS" = 429 ]; then sleep 60; api POST /api/collection "{\"ids\":[${ids%,}]}"; fi
+  for try in 1 2 3 4; do
+    api POST /api/collection "{\"ids\":[${ids%,}]}"
+    [ "$try" -lt 4 ] || break
+    case "$STATUS" in 429) sleep 60 ;; 507) break ;; 0|5*) sleep $(( try * 2 )) ;; *) break ;; esac
+  done
+  if [ "$STATUS" = 404 ]; then # deleted or ended meanwhile: the next run sends these again
+    for (( i = 0; i < ${#UPLOADED[@]}; i++ )); do
+      case "$BODY" in *"\"${UPLOADED[i]}\""*) rm -rf "${JOB_DIRS[i]}"; unset "LINKS[i]" ;; esac
+    done
+  fi
   ok || fail_response "one link for ${#UPLOADED[@]} files"
+  rm -rf "${JOB_DIRS[@]}"
+  LINKS=()
   if [ "$JSON" = 1 ]; then printf '%s\n' "$BODY" | sed -E 's/"id":"([A-Za-z0-9]+)"/"id":"\1","address":"docshare:\/\/\1"/'; return; fi
   url=$(json_field "$BODY" url)
   echo "$url"
@@ -678,6 +704,8 @@ cmd_upload() {
   [ "$TOGETHER" = 0 ] || [ ${#files[@]} -le 100 ] || die '--together accepts at most 100 files' "$EX_USAGE"
   for arg in "${files[@]}"; do
     [ "$arg" = - ] || [ -f "$arg" ] || [ -d "$arg" ] || die "no such file: $arg" "$EX_NOINPUT"
+    # Before the first upload. Files in /proc have a size only once read.
+    [ ! -f "$arg" ] || [ -s "$arg" ] || [ "$(wc -c <"$arg" | tr -d ' ')" != 0 ] || die "$arg: file is empty" 65
   done
   for arg in "${files[@]}"; do
     if [ "$arg" = - ]; then
