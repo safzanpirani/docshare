@@ -100,6 +100,9 @@ const view = TEXT.includes(cfg.kind) ? () => import('./view/text.js').then((m) =
 let note
 const start = () => view?.().catch((e) => {
   console.error(e)
+  // The player or picture the server sent works without this page's extras. When
+  // the browser cannot show the file, the view itself says so.
+  if ($('media')) return
   // Text already sits in the page; everything else falls back to downloading.
   // An empty source is only the place kept for a file that never arrived.
   const source = $('source')

@@ -137,6 +137,21 @@ it('keeps the audio player when only its waveform could not be made', async () =
   expect(player.isConnected).toBe(true)
 })
 
+it.each(['video', 'audio', 'image'])('keeps the %s when the script for its extras does not arrive', async (kind) => {
+  const lost = () => { throw new TypeError('Failed to fetch dynamically imported module') }
+  vi.doMock('../client/view/media.js', lost)
+  vi.doMock('../client/view/image.js', lost)
+  try {
+    const player = new Player(kind)
+    await openFile({ kind }, player)
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
+    expect(player.isConnected).toBe(true)
+  } finally {
+    vi.doUnmock('../client/view/media.js')
+    vi.doUnmock('../client/view/image.js')
+  }
+})
+
 it('keeps a video through a lost connection and goes on at the same place', async () => {
   const player = new Player('video')
   const { stage, fact, retry } = await openFile({ kind: 'video' }, player)
