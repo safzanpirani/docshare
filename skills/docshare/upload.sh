@@ -251,8 +251,10 @@ fail_response() { # fail_response <what>
     *) hint=$(json_field "$BODY" hint) ;;
   esac
   # Asking once more would delete what this command has just uploaded.
-  case "$MAKE_ROOM$err" in
-    1daily_count|1daily_bytes|1storage_full)
+  case "$MAKE_ROOM $err" in
+    "refused daily_count"|"refused daily_bytes"|"refused storage_full")
+      hint="to make room, this server could also delete files that this command has just uploaded, so it was not asked to; free space with 'docshare ls' + 'docshare rm'" ;;
+    "1 daily_count"|"1 daily_bytes"|"1 storage_full"|"safe daily_count"|"safe daily_bytes"|"safe storage_full")
       hint="deleting your older uploads would not make enough room; try again later, or free space with 'docshare ls' + 'docshare rm'" ;;
   esac
   echo "docshare: $what: $err$extra" >&2
@@ -562,7 +564,7 @@ adopt_old_job() { # uses the variables of upload_one
   printf '%s' "$changed" >"$old/changed" && mv "$old" "$job" || cannot_save "$name"
 }
 upload_one() { # upload_one <path> <name>
-  local path=$1 name=$2 size mime body id puturl dlurl progress attempt waited=0
+  local path=$1 name=$2 size mime body keep id puturl dlurl progress attempt waited=0
   local route=/api/doc/multipart uploadid="" partsize=0 parts=0 job="" sent="" resumed=0 changed
   size=$(wc -c <"$path" | tr -d ' ')
   [ "$size" -gt 0 ] || die "$name: file is empty" 65
@@ -570,9 +572,7 @@ upload_one() { # upload_one <path> <name>
 
   # 1) presign — reserves an id, charges the daily quota, returns a PUT URL.
   body="{\"filename\":$(json_str "$name"),\"size\":$size,\"contentType\":$(json_str "$mime")"
-  [ "$MAKE_ROOM" = 1 ] && body="$body,\"makeRoom\":true,\"keep\":$(uploaded_ids $(earlier_ids))"
   [ "${FORCE:-0}" = 1 ] && body="$body,\"force\":true"
-  body="$body}"
   job=$(job_dir "$path" "$name" "$size")
   changed=$(change_time "$path")
   lock_job "$name"
@@ -585,6 +585,17 @@ upload_one() { # upload_one <path> <name>
       *) say "Continuing $name ($(human_size "$size"))" ;;
     esac
   fi
+  if [ "$resumed" = 0 ] && [ "$MAKE_ROOM" != 0 ]; then
+    keep=$(uploaded_ids $(earlier_ids))
+    # Servers from before "keep" ignore it, and would delete these files first.
+    if [ "$MAKE_ROOM" = 1 ] && [ "$keep" != '[]' ]; then
+      api GET /api/usage
+      ok || fail_response "$name"
+      if [ "$(json_field "$BODY" makeRoomKeeps)" = true ]; then MAKE_ROOM=safe; else MAKE_ROOM=refused; fi
+    fi
+    [ "$MAKE_ROOM" = refused ] || body="$body,\"makeRoom\":true,\"keep\":$keep"
+  fi
+  body="$body}"
   while [ "$resumed" = 0 ]; do
     [ "$route" = /api/doc/presign ] || say "Preparing $name ($(human_size "$size"))"
     api POST "$route" "$body"
@@ -1024,7 +1035,7 @@ cmd_make_room() {
 
 RAW=0
 JSON=0
-MAKE_ROOM=0
+MAKE_ROOM=0 # 1: asked for; then "safe" or "refused", see upload_one
 QUIET=0
 TOGETHER=0
 TOGETHER_JOBS="" # the start of the names of its jobs

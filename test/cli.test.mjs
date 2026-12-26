@@ -79,6 +79,7 @@ async function setup(t, answer) {
     }
     if (req.url.startsWith('/api/doc/part/')) return send({ etag: 'stored' })
     if (req.url === '/api/doc/finalize') return send({ id: JSON.parse(body).id, expiresAt: 9000 })
+    if (req.url === '/api/usage') return send({ makeRoomKeeps: true })
     return send({}, 404)
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -604,6 +605,27 @@ test('CLI --make-room asks to keep what the same command has uploaded', async (t
   for (const f of files) await writeFile(f, f)
   await assert.rejects(start('--make-room', ...files), (e) => e.code === 3 && /storage_full/.test(e.stderr) && !/rerun with --make-room/.test(e.stderr))
   assert.deepEqual(asked.map((b) => b.keep), [[], ['example1'], ['example1', 'example2']])
+})
+
+test('CLI --make-room does not ask an older server that would delete the files of this command', async (t) => {
+  const asked = []
+  const { dir, file, start } = await setup(t, ({ url, body, send, seen }) => {
+    if (url === '/api/usage') return send({ daily: {}, storage: {}, admin: false, docMax: 1 }) ?? true
+    if (url !== '/api/doc/multipart') return false
+    asked.push(JSON.parse(body))
+    if (seen.begun !== 3) return false
+    send({ error: 'daily_count', used: 10, limit: 10 }, 429)
+    return true
+  })
+  const files = [file, join(dir, 'b.txt'), join(dir, 'c.txt')]
+  for (const f of files) await writeFile(f, f)
+  const refused = (e) => e.code === 3 && /could also delete files that this command has just uploaded/.test(e.stderr)
+  await assert.rejects(start('--together', '--make-room', ...files), refused)
+  assert.deepEqual(asked.map((b) => b.makeRoom), [true, undefined, undefined])
+  // The next run has only the files of the first one to lose.
+  asked.length = 0
+  await assert.rejects(start('--together', '--make-room', ...files)) // no link from this small server
+  assert.deepEqual(asked.map((b) => b.makeRoom), [undefined])
 })
 
 test('CLI sends a still and the picture size with a video', async (t) => {

@@ -148,6 +148,7 @@ function Fail($What, $r) {
   # Asking once more would delete what this command has just uploaded.
   if ($MakeRoom -and @('daily_count', 'daily_bytes', 'storage_full') -contains $b.error) {
     $hint = "deleting your older uploads would not make enough room; try again later, or free space with 'ls' + 'rm'"
+    if ($script:RoomSafe -eq $false) { $hint = "to make room, this server could also delete files that this command has just uploaded, so it was not asked to; free space with 'ls' + 'rm'" }
   }
   [Console]::Error.WriteLine("docshare: ${What}: $($b.error)$extra")
   if ($hint) { [Console]::Error.WriteLine("docshare: hint: $hint") }
@@ -182,6 +183,7 @@ function Get-Mime($Path, $FileName) {
 }
 
 $script:Uploaded = @()
+$script:RoomSafe = $null # whether the server spares them when it makes room, once asked
 function Send-File($Path, $FileName) {
   $size = (Get-Item -LiteralPath $Path).Length
   if ($size -eq 0) { Die "${FileName}: file is empty" 65 }
@@ -190,7 +192,13 @@ function Send-File($Path, $FileName) {
   # 1) presign — reserves an id, charges the daily quota, returns a PUT URL.
   $body = @{ filename = $FileName; size = $size; contentType = $mime }
   if ($Force) { $body.force = $true }
-  if ($MakeRoom) { $body.makeRoom = $true; $body.keep = @($script:Uploaded) }
+  # Servers from before "keep" ignore it, and would delete these files first.
+  if ($MakeRoom -and $script:Uploaded.Count -gt 0 -and $null -eq $script:RoomSafe) {
+    $r = Invoke-Api 'Get' '/api/usage' $null
+    if (-not (Test-Ok $r)) { Fail $FileName $r }
+    $script:RoomSafe = $r.Body.makeRoomKeeps -eq $true
+  }
+  if ($MakeRoom -and $script:RoomSafe -ne $false) { $body.makeRoom = $true; $body.keep = @($script:Uploaded) }
   while ($true) {
     Say "Preparing $FileName ($(Format-Size $size))"
     $r = Invoke-Api 'Post' '/api/doc/presign' $body

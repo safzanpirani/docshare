@@ -933,6 +933,9 @@ app.get('/api/usage', async (c) => {
     },
     admin,
     docMax: admin ? cfg.maxAdminDocBytes : cfg.maxDocBytes,
+    // The command line tool asks for this before it sends "keep": an older Worker
+    // would ignore that and delete the files the tool has just uploaded.
+    makeRoomKeeps: true,
   })
 })
 

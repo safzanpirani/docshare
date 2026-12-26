@@ -104,6 +104,8 @@ describe('make room', () => {
     expect(started.status).toBe(200)
     expect((await started.json() as { evicted: Array<{ filename: string }> }).evicted.map((e) => e.filename)).toEqual(['2.txt'])
     expect((await mine()).map((i) => i.filename)).toEqual(['3.txt', '1.txt'])
+    // How the command line tool knows that it can ask for this.
+    expect(await (await call('/api/usage')).json()).toMatchObject({ makeRoomKeeps: true })
   })
 
   it('deletes no other upload than those the person agreed to', async () => {
