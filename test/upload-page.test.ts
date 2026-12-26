@@ -79,3 +79,13 @@ it('shows the upload date and time of a card on the same clock', async () => {
   })
   expect(made.map((el) => el.innerHTML).find((html) => html.includes('UTC'))).toContain('Dec 25, 2026, 19:30 UTC')
 })
+
+it('names pasted text after the date and time on the person\'s own clock', async () => {
+  vi.stubEnv('TZ', 'Asia/Kolkata')
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-26T01:02:03+05:30') })
+  const { page } = await openPage()
+  send.sendFile.mockReset().mockResolvedValue({ id: 'a', filename: 'a', url: '/d/a' })
+  page.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { items: [], getData: () => 'some text' } }))
+  await vi.waitFor(() => expect(send.sendFile).toHaveBeenCalled())
+  expect(send.sendFile.mock.calls[0][0].name).toBe('snippet-2026-12-26T01-02-03.txt')
+})

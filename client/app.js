@@ -956,7 +956,9 @@ retry.addEventListener('click', (e) => { e.stopPropagation(); if (!retry.hidden)
 
 // Paste raw text anywhere on the page → upload it as a .txt snippet.
 function uploadSnippet(text) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const d = new Date()
+  const two = (n) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`
   return handleFiles([new File([text], `snippet-${stamp}.txt`, { type: 'text/plain' })])
 }
 
