@@ -763,7 +763,7 @@ function explain(e) {
     unsupported_format: 'image format rejected by server', format_mismatch: 'image format rejected by server',
   }
   if (words[e.code]) return words[e.code]
-  if (e.message === 'network' || e.message === 'stalled' || e instanceof TypeError) return 'connection lost · what was sent is kept'
+  if (e.message === 'network' || e.message === 'stalled' || e instanceof TypeError) return `connection lost${e.kept ? ' · what was sent is kept' : ''}`
   return e.code || e.message || 'upload failed'
 }
 

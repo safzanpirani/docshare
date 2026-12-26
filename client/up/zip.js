@@ -37,7 +37,7 @@ async function zipData(file, onBytes) {
 }
 
 function dosDateTime(ms) {
-  const d = new Date(ms || Date.now())
+  const d = new Date(ms)
   const year = Math.max(1980, d.getFullYear())
   return {
     time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
@@ -54,6 +54,9 @@ export async function zipFolder(folder, limit, onProgress) {
   if (folder.files.length + folder.dirs.length > 65535) throw new Error('This folder has more than 65,535 files.')
   if (!folder.files.length) throw new Error('This folder is empty.')
   const enc = new TextEncoder()
+  // The same folder must give the same zip every time, to the byte and with the
+  // same date: that is how an upload that broke off is found again.
+  const newest = folder.files.reduce((ms, f) => Math.max(ms, f.file.lastModified), 0)
   const parts = [], central = []
   let offset = 0, done = 0
   const entries = [
@@ -65,7 +68,7 @@ export async function zipFolder(folder, limit, onProgress) {
     const { crc, data, method } = file
       ? await zipData(file, (n) => { done += n; onProgress(total ? done / total : 1) })
       : { crc: 0, data: new Blob([]), method: 0 }
-    const { time, date } = dosDateTime(file && file.lastModified)
+    const { time, date } = dosDateTime(file ? file.lastModified : newest)
     const size = file ? file.size : 0
     const local = new DataView(new ArrayBuffer(30))
     local.setUint32(0, 0x04034b50, true)
@@ -103,7 +106,7 @@ export async function zipFolder(folder, limit, onProgress) {
   end.setUint16(10, entries.length, true)
   end.setUint32(12, cdSize, true)
   end.setUint32(16, offset, true)
-  return new File([...parts, ...central, end], `${folder.name}.zip`, { type: 'application/zip' })
+  return new File([...parts, ...central, end], `${folder.name}.zip`, { type: 'application/zip', lastModified: newest })
 }
 
 // Walk a dropped directory entry into zipFolder's shape.

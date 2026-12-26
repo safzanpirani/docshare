@@ -149,6 +149,8 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
     // The server no longer knows this upload: start over once.
     if (resumed && [400, 404, 410].includes(e.status)) { forget(file); return sendFile(file, { headers, begin, facts, signal, onProgress, onState }) }
     if (e.status && (e.status < 500 || e.status === 507)) forget(file)
+    // Read back, because a browser may refuse to remember anything.
+    e.kept = Object.keys(load()[keyOf(file)]?.hashes || {}).length > 0
     throw e
   }
 }

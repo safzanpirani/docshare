@@ -14,6 +14,8 @@ import { encodeImage, toPngBlob } from '../client/up/images.js'
 // @ts-expect-error see above
 import { sendFile } from '../client/up/send.js'
 // @ts-expect-error see above
+import { zipFolder } from '../client/up/zip.js'
+// @ts-expect-error see above
 import { Lines } from '../client/view/lines.js'
 // @ts-expect-error see above
 import { extract } from '../client/view/zip.js'
@@ -46,6 +48,43 @@ it('takes a full storage at the end as final and forgets the upload', async () =
     expect(finalize).toHaveBeenCalledOnce()
     expect(saved).toBe('{}')
   } finally { vi.unstubAllGlobals() }
+})
+
+it('says that parts are kept only when a next attempt will find them', async () => {
+  const file = new File(['abcdef'], 'clip.mp4', { lastModified: 1 })
+  let saved = '{}', remembers = true
+  vi.stubGlobal('localStorage', { getItem: () => saved, setItem: (_key: string, value: string) => { if (!remembers) throw new Error('quota'); saved = value } })
+  vi.stubGlobal('setTimeout', (done: () => void) => { queueMicrotask(done); return 0 })
+  // Part 1 arrives; the line is dead for part 2.
+  vi.stubGlobal('XMLHttpRequest', class {
+    upload = {}; url = ''; status = 200; responseText = '{"etag":"x"}'
+    onload() {} onerror() {} setRequestHeader() {} abort() {}
+    open(_method: string, url: string) { this.url = url }
+    send() { if (this.url.endsWith('/1')) this.onload(); else this.onerror() }
+  })
+  const send = () => sendFile(file, { begin: async () => ({ id: 'a', uploadId: 'u', partSize: 3, parts: 2 }), signal: new AbortController().signal, onProgress: () => {}, onState: () => {} })
+  try {
+    await expect(send()).rejects.toMatchObject({ message: 'network', kept: true })
+    saved = '{}'
+    remembers = false
+    await expect(send()).rejects.toMatchObject({ message: 'network', kept: false })
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('zips an unchanged folder into the same file every time', async () => {
+  const folder = { name: 'trip', dirs: ['trip/empty/'], files: [
+    { path: 'trip/a.txt', file: new File(['a'.repeat(500)], 'a.txt', { lastModified: Date.parse('2026-05-01T10:00:00Z') }) },
+    { path: 'trip/b.jpg', file: new File(['b'], 'b.jpg', { lastModified: Date.parse('2026-06-01T10:00:00Z') }) },
+  ] }
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-26T10:00:00Z') })
+  try {
+    const first = await zipFolder(folder, 1e6, () => {})
+    vi.setSystemTime(Date.parse('2026-12-26T10:05:00Z'))
+    const second = await zipFolder(folder, 1e6, () => {})
+    expect(second.lastModified).toBe(first.lastModified)
+    expect(second.lastModified).toBe(Date.parse('2026-06-01T10:00:00Z'))
+    expect(new Uint8Array(await second.arrayBuffer())).toEqual(new Uint8Array(await first.arrayBuffer()))
+  } finally { vi.useRealTimers() }
 })
 
 it('does not upload when cancelled while waiting for admission', async () => {

@@ -102,3 +102,20 @@ it('says that a picture was made smaller', async () => {
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('/i/a.webp'))
   expect((get('drop-status') as unknown as { textContent: string }).textContent).toContain('made smaller, 655 × 16383 px')
 })
+
+it('promises that parts are kept only when they are', async () => {
+  const { get } = await openPage()
+  const status = get('drop-status') as unknown as { textContent: string }
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  send.sendFile.mockReset()
+    .mockRejectedValueOnce(Object.assign(new Error('network'), { kept: true }))
+    .mockRejectedValueOnce(Object.assign(new Error('network'), { kept: false }))
+  const picker = get('file-input')
+  picker.files = [new File(['x'], 'a.bin')]
+  picker.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(get('retry').hidden).toBe(false))
+  expect(status.textContent).toBe('connection lost · what was sent is kept')
+  get('retry').dispatchEvent(new Event('click'))
+  await vi.waitFor(() => expect(get('retry').hidden).toBe(false))
+  expect(status.textContent).toBe('connection lost')
+})
