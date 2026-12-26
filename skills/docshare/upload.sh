@@ -252,7 +252,8 @@ ok() { [ "$STATUS" -ge 200 ] 2>/dev/null && [ "$STATUS" -lt 300 ]; }
 # Report items a make-room pass deleted, from an `evicted`/`deleted` array.
 report_deleted() { # report_deleted <json> <key> <verb>
   local list names
-  list=$(printf '%s' "$1" | grep -oE "\"$2\":\[[^]]*\]" | head -n1) || true
+  # A file name may hold a ']' too, so names are matched as a whole.
+  list=$(printf '%s' "$1" | grep -oE "\"$2\":\[(\"([^\"\\\\]|\\\\.)*\"|[^]\"])*\]" | head -n1) || true
   [ -n "$list" ] || return 0
   names=$(printf '%s' "$list" | grep -oE '"filename":"([^"\\]|\\.)*"' | sed -e 's/^"filename":"//' -e 's/"$//' | paste -sd, - | sed 's/,/, /g') || true # an empty list
   [ -z "$names" ] || echo "docshare: $3: $names" >&2

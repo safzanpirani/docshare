@@ -222,6 +222,16 @@ test('CLI make-room says an upload fits only when it knows the size', async (t) 
   }
 })
 
+test('CLI names every deleted upload, whatever is in its name', async (t) => {
+  const evicted = ['clip [1080p].mp4', 'a "b" \\].txt', 'last.txt'].map((filename) => ({ id: 'x', kind: 'doc', filename, size: 1 }))
+  const { start } = await setup(t, ({ url, send }) => {
+    if (url !== '/api/make-room') return false
+    send({ fits: true, deleted: evicted, wouldDelete: [] })
+    return true
+  })
+  assert.equal((await start('make-room', '5')).stderr, 'docshare: deleted: clip [1080p].mp4, a \\"b\\" \\\\].txt, last.txt\n')
+})
+
 test('CLI sends a still and the picture size with a video', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
