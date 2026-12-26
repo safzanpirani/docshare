@@ -298,20 +298,22 @@ UNFINISHED="${XDG_STATE_HOME:-$HOME/.local/state}/docshare/unfinished"
 LANES=4
 PART_TRIES=6
 
+# The server ties an upload to the token that began it.
+whose() { printf '%s|%s' "$ENDPOINT" "$(owner_token)"; }
+
 # The same file (or folder, or piped input), unchanged, on the same server, for
-# the same owner: the server ties an upload to the token that began it.
+# the same owner.
 job_dir() { # job_dir <path> <name> <size>
-  local stamp whose
-  whose="$ENDPOINT|$(owner_token)"
+  local stamp
   # The zip of a folder and the copy of piped input are new files every time.
   if [ "$1" = "$TMPIN" ] || { [ -n "$TMPZIP" ] && [ "${1#"$TMPZIP"/}" != "$1" ]; }; then
-    printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s' "$whose" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
+    printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s' "$(whose)" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
     return
   fi
   # Seconds alone miss a same-size rewrite. Follow symlinks and include file
   # identity. For a rewrite that kept the modification time see same_parts.
   stamp=$(stat -Lc '%d:%i:%s:%y' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm' "$1") || return 1
-  printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s|%s|%s' "$whose" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
+  printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s|%s|%s' "$(whose)" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
 }
 
 # Moves with every rewrite, but also with a tag or a permission, and by itself
@@ -764,8 +766,9 @@ cmd_upload() {
     [ ! -f "$arg" ] || [ -s "$arg" ] || [ "$(wc -c <"$arg" | tr -d ' ')" != 0 ] || die "$arg: file is empty" 65
   done
   # Finished files wait for the one link, so they are remembered for this very
-  # command: another one that sends the same file must not take or forget them.
-  [ "$TOGETHER" = 0 ] || TOGETHER_JOBS="t$( { pwd -P; printf '%s\n' "${files[@]}"; } | cksum | tr ' ' -)-"
+  # command: another one that sends the same file must not take or forget them,
+  # and another server or owner cannot use them.
+  [ "$TOGETHER" = 0 ] || TOGETHER_JOBS="t$( { whose; pwd -P; printf '%s\n' "${files[@]}"; } | cksum | tr ' ' -)-"
   for arg in "${files[@]}"; do
     if [ "$arg" = - ]; then
       [ -z "$TMPIN" ] || die "stdin (-) can only be uploaded once" "$EX_USAGE"

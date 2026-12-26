@@ -260,6 +260,32 @@ test('CLI --together keeps its finished files to itself and does not delete them
   assert.deepEqual(await readdir(join(dir, '.local/state/docshare/unfinished')), [])
 })
 
+test('CLI --together does not take over the finished files of another owner or server', async (t) => {
+  let ids
+  const asked = []
+  const answer = ({ url, body, send }) => {
+    if (url === '/api/doc/multipart') asked.push([...new Set(JSON.parse(body).keep)])
+    if (url !== '/api/collection') return false
+    ids = JSON.parse(body).ids
+    send({ error: 'storage_full' }, 507)
+    return true
+  }
+  const { dir, file, seen, start, env } = await setup(t, answer)
+  const other = await setup(t, answer)
+  const second = join(dir, 'b.txt')
+  await writeFile(second, 'second')
+  const together = () => assert.rejects(start('--together', '--make-room', file, second), { code: 3 })
+  await together()
+  env.DOCSHARE_OWNER_TOKEN = 'another-owner-token'
+  await together()
+  assert.deepEqual(ids, ['example3', 'example4'])
+  env.DOCSHARE_ENDPOINT = other.url
+  await together()
+  assert.deepEqual([ids, other.seen.sent], [['example1', 'example2'], 2])
+  assert.deepEqual(asked, [[], ['example1'], [], ['example3'], [], ['example1']])
+  assert.equal(seen.sent, 4)
+})
+
 test('CLI says when it cannot save its progress, and continues once it can', async (t) => {
   let full = true, sent
   const { dir, file, url, seen, start } = await setup(t, async ({ url }) => {
