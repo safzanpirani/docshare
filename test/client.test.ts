@@ -254,6 +254,7 @@ it('keeps a long screenshot at its own width and says when a picture had to shri
     expect(await encode(1080, 12000)).toEqual({ width: 1080, height: 12000, reduced: undefined })
     expect(await encode(4096, 4096)).toEqual({ width: 4096, height: 4096, reduced: undefined })
     expect(await encode(800, 20000)).toEqual({ width: 655, height: 16383, reduced: '655 × 16383' })
+    expect(await encode(1, 20000)).toEqual({ width: 1, height: 16383, reduced: '1 × 16383' })
     const photo = await encode(8064, 6048)
     expect(photo.width * photo.height).toBeLessThanOrEqual(4096 * 4096)
     expect(photo.width).toBeGreaterThan(4096)

@@ -27,7 +27,7 @@ async function encodeInScript(imageData, quality) {
 
 export async function encodeImage(file, format) {
   const bitmap = await createImageBitmap(file).catch(() => { throw new Error('cannot decode image') })
-  const from = bitmap.width
+  const from = { width: bitmap.width, height: bitmap.height }
   const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height), Math.sqrt(MAX_PIXELS / (bitmap.width * bitmap.height)))
   const width = Math.max(1, Math.floor(bitmap.width * scale)), height = Math.max(1, Math.floor(bitmap.height * scale))
   const canvas = Object.assign(document.createElement('canvas'), { width, height })
@@ -35,7 +35,7 @@ export async function encodeImage(file, format) {
   ctx.drawImage(bitmap, 0, 0, width, height)
   bitmap.close?.()
   const out = format === 'png' ? await toPngBlob(canvas, width, height) : { blob: await toWebpBlob(canvas, ctx, width, height), width, height }
-  return { blob: out.blob, reduced: out.width < from ? `${out.width} × ${out.height}` : undefined }
+  return { blob: out.blob, reduced: out.width < from.width || out.height < from.height ? `${out.width} × ${out.height}` : undefined }
 }
 
 // PNG has no lossy quality control. Reduce dimensions only when necessary,
