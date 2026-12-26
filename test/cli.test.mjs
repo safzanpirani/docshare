@@ -105,6 +105,20 @@ test('CLI starts over when the server no longer knows a finished transfer', asyn
   assert.equal(seen.begun, 2)
 })
 
+test('CLI make-room says an upload fits only when it knows the size', async (t) => {
+  const { start } = await setup(t, ({ url, send }) => {
+    if (url !== '/api/make-room') return false
+    send({ fits: true, deleted: [], wouldDelete: [] })
+    return true
+  })
+  for (const flags of [[], ['--dry-run']]) {
+    const unknown = (await start('make-room', ...flags)).stderr
+    assert.doesNotMatch(unknown, /fits/)
+    assert.match(unknown, /size in bytes/)
+    assert.match((await start('make-room', '400000000', ...flags)).stderr, /already fits/)
+  }
+})
+
 test('CLI sends a still and the picture size with a video', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

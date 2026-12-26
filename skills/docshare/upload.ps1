@@ -359,7 +359,10 @@ function Invoke-MakeRoom($Rest) {
   $r = Invoke-Api 'Post' '/api/make-room' @{ bytes = $bytes; dryRun = [bool]$DryRun }
   if (-not (Test-Ok $r)) { Show-Names 'deleting all of these would still not be enough' $r.Body.wouldDelete; Fail 'make-room' $r }
   $list = @($(if ($DryRun) { $r.Body.wouldDelete } else { $r.Body.deleted }) | Where-Object { $null -ne $_ })
-  if ($list.Count -eq 0) { [Console]::Error.WriteLine('docshare: nothing to delete; the upload already fits') }
+  if ($list.Count -eq 0) {
+    [Console]::Error.WriteLine($(if ($bytes -gt 0) { 'docshare: nothing to delete; the upload already fits' }
+      else { 'docshare: nothing deleted. To make room for a file, give its size in bytes: make-room 50000000' }))
+  }
   else { Show-Names $(if ($DryRun) { 'would delete' } else { 'deleted' }) $list }
 }
 

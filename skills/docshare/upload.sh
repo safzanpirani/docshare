@@ -45,7 +45,8 @@ usage: docshare [options] <file|dir|->...    upload files, print one URL and
        docshare usage [--json]               daily quota + service storage
        docshare make-room [bytes] [--dry-run]
                                              delete your oldest uploads until
-                                             <bytes> more fits (default: 1 upload)
+                                             <bytes> more fits; without a size
+                                             only the number of uploads counts
 
 upload options:
   --force        admin-only size override (up to 5 GB; storage cap still applies)
@@ -250,7 +251,7 @@ report_deleted() { # report_deleted <json> <key> <verb>
   local list names
   list=$(printf '%s' "$1" | grep -oE "\"$2\":\[[^]]*\]" | head -n1) || true
   [ -n "$list" ] || return 0
-  names=$(printf '%s' "$list" | grep -oE '"filename":"([^"\\]|\\.)*"' | sed -e 's/^"filename":"//' -e 's/"$//' | paste -sd, - | sed 's/,/, /g')
+  names=$(printf '%s' "$list" | grep -oE '"filename":"([^"\\]|\\.)*"' | sed -e 's/^"filename":"//' -e 's/"$//' | paste -sd, - | sed 's/,/, /g') || true # an empty list
   [ -z "$names" ] || echo "docshare: $3: $names" >&2
 }
 
@@ -774,7 +775,7 @@ cmd_usage() {
 }
 
 cmd_make_room() {
-  local bytes=0 dry=false
+  local bytes=0 dry=false fits="nothing to delete; the upload already fits"
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) dry=true ;;
@@ -784,14 +785,15 @@ cmd_make_room() {
     esac
     shift
   done
+  [ "$bytes" -gt 0 ] || fits="nothing deleted. To make room for a file, give its size in bytes: docshare make-room 50000000"
   api POST /api/make-room "{\"bytes\":$bytes,\"dryRun\":$dry}"
   ok || { report_deleted "$BODY" wouldDelete "deleting all of these would still not be enough"; fail_response "make-room"; }
   if [ "$dry" = true ]; then
     report_deleted "$BODY" wouldDelete "would delete"
-    printf '%s' "$BODY" | grep -q '"wouldDelete":\[\]' && echo "docshare: nothing to delete; the upload already fits" >&2
+    printf '%s' "$BODY" | grep -q '"wouldDelete":\[\]' && echo "docshare: $fits" >&2
   else
     report_deleted "$BODY" deleted "deleted"
-    printf '%s' "$BODY" | grep -q '"deleted":\[\]' && echo "docshare: nothing to delete; the upload already fits" >&2
+    printf '%s' "$BODY" | grep -q '"deleted":\[\]' && echo "docshare: $fits" >&2
   fi
   return 0
 }
