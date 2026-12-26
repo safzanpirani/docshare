@@ -119,3 +119,30 @@ it('promises that parts are kept only when they are', async () => {
   await vi.waitFor(() => expect(get('retry').hidden).toBe(false))
   expect(status.textContent).toBe('connection lost')
 })
+
+it('asks again when the uploads it may delete are no longer enough', async () => {
+  const { get } = await openPage()
+  const classes = new Set<string>()
+  Object.assign(get('confirm'), {
+    classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c), contains: (c: string) => classes.has(c) },
+    querySelector: () => get('confirm-modal'),
+  })
+  Object.assign(get('confirm-ok'), { focus() {} })
+  const oldest = ['x', 'y'], asked: unknown[] = []
+  send.api.mockReset().mockImplementation(async (path: string, _headers: unknown, body: { evict?: string[] }) => {
+    if (path === '/api/make-room') return { fits: true, wouldDelete: [{ id: oldest[0], filename: `${oldest[0]}.txt` }] }
+    asked.push(body.evict)
+    if (body.evict?.[0] === 'y') return { id: 'new' }
+    if (body.evict) oldest.shift() // another tab was faster
+    throw Object.assign(new Error('daily_count'), { code: 'daily_count' })
+  })
+  send.sendFile.mockReset().mockImplementation(async (_file: File, { begin }: { begin: () => Promise<{ id: string }> }) => ({ ...await begin(), url: '/d/new', size: 1 }))
+  const picker = get('file-input')
+  picker.files = [new File(['x'], 'a.bin')]
+  picker.dispatchEvent(new Event('change'))
+  for (const name of ['x.txt', 'y.txt']) {
+    await vi.waitFor(() => expect(classes.has('open') && (get('confirm-msg') as unknown as { textContent: string }).textContent).toContain(name))
+    get('confirm-ok').dispatchEvent(new Event('click'))
+  }
+  await vi.waitFor(() => expect(asked).toEqual([undefined, ['x'], ['y']]))
+})

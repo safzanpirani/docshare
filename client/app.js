@@ -792,15 +792,16 @@ async function offerMakeRoom(bytes) {
   const plan = await api('/api/make-room', adminHeaders(), { bytes, dryRun: true }).catch(() => ({}))
   stop.signal.throwIfAborted()
   const doomed = plan.wouldDelete || []
-  if (!plan.fits || !doomed.length) return false
+  if (!plan.fits || !doomed.length) return
   const names = doomed.map((i) => `“${i.filename || i.id}”`).join(', ')
   const noun = doomed.length === 1 ? 'upload' : `${doomed.length} uploads`
-  return confirmDialog({
+  const agreed = await confirmDialog({
     title: 'Make room for this upload?',
     message: `You've hit a limit. Deleting your oldest ${noun} (${names}) frees enough for this file.`,
     confirmLabel: 'Delete & upload',
     danger: true,
   })
+  return agreed ? doomed.map((i) => i.id) : undefined
 }
 
 // ----- doc upload (in parts; a broken one goes on where it stopped) -----
@@ -810,23 +811,24 @@ async function uploadDoc(file, prefix) {
   if (file.size > docMax) throw new Error(`file too large (${fmtSize(docMax)} max)`)
   setStatus(`${prefix}preparing upload…`)
   const facts = file.type.startsWith('video/') ? await (await import('./up/images.js')).videoFacts(file) : {}
-  const begin = async (makeRoom = false) => {
+  const begin = async () => {
+    let evict // the uploads the person agreed to delete; the server takes no others
     for (;;) {
       stop.signal.throwIfAborted()
       try {
-        const res = await api('/api/doc/multipart', adminHeaders(), { filename: file.name, size: file.size, contentType: file.type || 'application/octet-stream', makeRoom })
+        const res = await api('/api/doc/multipart', adminHeaders(), { filename: file.name, size: file.size, contentType: file.type || 'application/octet-stream', makeRoom: !!evict, evict })
         for (const e of res.evicted || []) removeRecent(e.id)
         return res
       } catch (e) {
         stop.signal.throwIfAborted()
         if (e.code === 'rate_limited') {
           await countdown(e.body.retryAfter || 60, prefix)
-          // The deletion plan may have changed while we waited.
-          makeRoom = false
           continue
         }
-        if (!makeRoom && ROOM_ERRORS.has(e.code) && await offerMakeRoom(file.size)) { setStatus('making room…'); return begin(true) }
-        throw e
+        // Also after a yes: what was agreed to may be gone or not enough by now.
+        evict = ROOM_ERRORS.has(e.code) ? await offerMakeRoom(file.size) : undefined
+        if (!evict) throw e
+        setStatus('making room…')
       }
     }
   }

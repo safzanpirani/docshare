@@ -106,6 +106,22 @@ describe('make room', () => {
     expect((await mine()).map((i) => i.filename)).toEqual(['3.txt', '1.txt'])
   })
 
+  it('deletes no other upload than those the person agreed to', async () => {
+    const ids: string[] = []
+    for (const n of [1, 2, 3]) ids.push((await (await upload(`${n}.txt`, 10, { token: TOKEN })).json() as { id: string }).id)
+    const begin = (evict: unknown) => call('/api/doc/multipart', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-owner-token': TOKEN },
+      body: JSON.stringify({ filename: '5.txt', size: 10, makeRoom: true, evict }),
+    })
+    // Meanwhile another tab deletes the oldest one and fills the day again.
+    await call('/api/delete', { method: 'POST', headers: { 'content-type': 'application/json', 'x-owner-token': TOKEN }, body: JSON.stringify({ id: ids[0] }) })
+    await upload('4.txt', 10, { token: TOKEN })
+    expect((await begin([ids[0]])).status).toBe(429)
+    expect((await mine()).map((i) => i.filename)).toEqual(['4.txt', '3.txt', '2.txt'])
+    expect((await begin([ids[1]])).status).toBe(200)
+    expect((await mine()).map((i) => i.filename)).toEqual(['4.txt', '3.txt'])
+  })
+
   it('previews without deleting on dryRun', async () => {
     for (const n of [1, 2, 3]) await upload(`${n}.txt`, 10, { token: TOKEN })
     const res = await call('/api/make-room', {

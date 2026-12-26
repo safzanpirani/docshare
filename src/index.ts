@@ -528,6 +528,8 @@ app.post('/api/doc/multipart', (c) => beginUpload(c, true))
 const tooLargeBody = (max: number) =>
   ({ error: 'too_large', max, hint: `Files over ${max} bytes are refused; split or compress the file.` })
 
+const idList = (value: unknown) => Array.isArray(value) ? value.map(String) : undefined
+
 async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolean) {
   const ip = clientIp(c.req.raw)
   const { success } = await c.env.DOC_LIMITER.limit({ key: ip })
@@ -539,7 +541,7 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
 
   const cfg = readConfig(c.env)
 
-  let body: { filename?: unknown; size?: unknown; contentType?: unknown; makeRoom?: unknown; keep?: unknown; force?: unknown }
+  let body: { filename?: unknown; size?: unknown; contentType?: unknown; makeRoom?: unknown; keep?: unknown; evict?: unknown; force?: unknown }
   try {
     body = await c.req.json()
   } catch {
@@ -565,7 +567,7 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
   const charged = !admin
   const ownerTag = await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER))
   const evicted = wantsMakeRoom(c, body.makeRoom)
-    ? (await makeRoom(c.env, ip, ownerTag, size, charged, false, Array.isArray(body.keep) ? body.keep.map(String) : [])).deleted
+    ? (await makeRoom(c.env, ip, ownerTag, size, charged, false, idList(body.keep), idList(body.evict))).deleted
     : []
 
   // Global storage cap. The bytes are charged to the counter at /finalize with
@@ -1092,7 +1094,8 @@ const roomItem = ({ id, kind, filename, size, uploadedAt }: RoomCandidate): Room
 // uploads would let one person behind a shared NAT evict another's files, and
 // the admin key does not widen the set either. When the caller can't free
 // enough, nothing is deleted. `keep` names uploads to leave alone: those the
-// same command has just made.
+// same command has just made. `only` names all that may go: those a person was
+// shown and agreed to, which may no longer be the oldest ones.
 async function makeRoom(
   env: Bindings,
   ip: string,
@@ -1101,6 +1104,7 @@ async function makeRoom(
   dailyCharged: boolean,
   dryRun: boolean,
   keep: string[] = [],
+  only?: string[],
 ): Promise<RoomResult> {
   const cfg = readConfig(env)
   const [storageUsed, daily] = await Promise.all([getStorageUsed(env.QUOTA), readDailyUsage(env.QUOTA, ip)])
@@ -1120,7 +1124,7 @@ async function makeRoom(
 
   const cutoff = Date.now() - ABANDONED_PRESIGN_MS
   const owned = await listOwned(env, ip, callerOwnerTag, false)
-  const candidates = owned.filter((item) => item.byToken && !keep.includes(item.id) && (item.finalized || item.uploadedAt < cutoff))
+  const candidates = owned.filter((item) => item.byToken && !keep.includes(item.id) && (!only || only.includes(item.id)) && (item.finalized || item.uploadedAt < cutoff))
   const plan = planRoom(candidates, need)
   const planned = plan.evict.map(roomItem)
   if (!plan.fits || dryRun) {
