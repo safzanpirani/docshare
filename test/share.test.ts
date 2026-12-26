@@ -353,6 +353,15 @@ describe('upload in parts', () => {
     expect((await json('/api/doc/finalize', { id: up.id, parts: [{ partNumber: 1, etag: 'etag-1' }] })).status).toBe(400)
   })
 
+  it('says that an upload is gone when R2 has dropped its parts', async () => {
+    const up = await begin()
+    expect((await part(up.id, up.uploadId, 1, file.subarray(0, PART))).status).toBe(200)
+    bucket().open.delete(up.uploadId)
+    const res = await part(up.id, up.uploadId, 2, file.subarray(PART))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ error: 'not_found' })
+  })
+
   it('rejects expired parts and posters before writing either', async () => {
     const up = await begin()
     vi.setSystemTime(Date.now() + 25 * HOUR)

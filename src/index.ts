@@ -649,8 +649,14 @@ app.put('/api/doc/part/:id/:n', async (c) => {
   if (Number(c.req.header('content-length')) !== expected || !c.req.raw.body) {
     return c.json({ error: 'bad_part_size', expected }, 400)
   }
-  const part = await c.env.BUCKET.resumeMultipartUpload(`doc/${id}`, uploadId).uploadPart(n, c.req.raw.body)
-  return c.json({ partNumber: part.partNumber, etag: part.etag })
+  try {
+    const part = await c.env.BUCKET.resumeMultipartUpload(`doc/${id}`, uploadId).uploadPart(n, c.req.raw.body)
+    return c.json({ partNumber: part.partNumber, etag: part.etag })
+  } catch (e) {
+    // Its record stays: this runs outside the queue, and finalize may just be using it.
+    if (partsGone(e)) return c.json(UPLOAD_GONE, 404)
+    throw e
+  }
 })
 
 // A still of a video, sent by an uploader that can make one, for the player and
@@ -685,6 +691,8 @@ function mediaFacts(value: unknown): Pick<DocMeta, 'width' | 'height' | 'duratio
   }
 }
 
+// R2 no longer has the parts (its NoSuchUpload), so no retry can work.
+const partsGone = (e: unknown) => (e as Error).message.includes('(10024)')
 const UPLOAD_GONE = { error: 'not_found', hint: 'This upload has ended or was never started. Upload the file again.' }
 
 // Step 3 is required: publish an immutable snapshot and charge its actual size.
@@ -823,8 +831,7 @@ async function finalizeParts(
     if (charged) await refundDaily(c.env.QUOTA, ip, size, uploadedAt, meta.uploaderTag, true)
     if (storageCharged) await addStorageUsed(c.env.QUOTA, -size)
     console.error('finalize_parts_failed', (e as Error).message)
-    // R2 no longer has the parts (its NoSuchUpload), so no retry can work.
-    if ((e as Error).message.includes('(10024)')) {
+    if (partsGone(e)) {
       await deleteUpload(c.env, id, ip, undefined)
       return c.json(UPLOAD_GONE, 404)
     }
