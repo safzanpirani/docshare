@@ -127,7 +127,9 @@ it('asks again when the uploads it may delete are no longer enough', async () =>
     classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c), contains: (c: string) => classes.has(c) },
     querySelector: () => get('confirm-modal'),
   })
-  Object.assign(get('confirm-ok'), { focus() {} })
+  // Enter presses the button in focus, so a question about deleting must not start on "Delete".
+  const focused: string[] = []
+  for (const id of ['confirm-ok', 'confirm-cancel']) Object.assign(get(id), { focus: () => focused.push(id) })
   const oldest = ['x', 'y'], asked: unknown[] = []
   send.api.mockReset().mockImplementation(async (path: string, _headers: unknown, body: { evict?: string[] }) => {
     if (path === '/api/make-room') return { fits: true, wouldDelete: [{ id: oldest[0], filename: `${oldest[0]}.txt` }] }
@@ -145,4 +147,5 @@ it('asks again when the uploads it may delete are no longer enough', async () =>
     get('confirm-ok').dispatchEvent(new Event('click'))
   }
   await vi.waitFor(() => expect(asked).toEqual([undefined, ['x'], ['y']]))
+  expect(focused).toEqual(['confirm-cancel', 'confirm-cancel'])
 })

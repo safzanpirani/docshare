@@ -104,7 +104,8 @@ function confirmDialog({ title, message, confirmLabel = 'Confirm', danger = fals
     cancel.addEventListener('click', onCancel)
     back.addEventListener('click', onBack)
     document.addEventListener('keydown', onKey)
-    ok.focus()
+    // Enter presses the button in focus: never the one that deletes.
+    ;(danger ? cancel : ok).focus()
   })
 }
 
