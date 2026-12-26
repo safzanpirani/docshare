@@ -298,18 +298,20 @@ UNFINISHED="${XDG_STATE_HOME:-$HOME/.local/state}/docshare/unfinished"
 LANES=4
 PART_TRIES=6
 
-# The same file (or folder, or piped input), unchanged, on the same server.
+# The same file (or folder, or piped input), unchanged, on the same server, for
+# the same owner: the server ties an upload to the token that began it.
 job_dir() { # job_dir <path> <name> <size>
-  local stamp
+  local stamp whose
+  whose="$ENDPOINT|$(owner_token)"
   # The zip of a folder and the copy of piped input are new files every time.
   if [ "$1" = "$TMPIN" ] || { [ -n "$TMPZIP" ] && [ "${1#"$TMPZIP"/}" != "$1" ]; }; then
-    printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s' "$ENDPOINT" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
+    printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s' "$whose" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
     return
   fi
   # Seconds alone miss a same-size rewrite. Follow symlinks and include file
   # identity. For a rewrite that kept the modification time see same_parts.
   stamp=$(stat -Lc '%d:%i:%s:%y' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm' "$1") || return 1
-  printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s|%s|%s' "$ENDPOINT" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
+  printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s|%s|%s' "$whose" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
 }
 
 # Moves with every rewrite, but also with a tag or a permission, and by itself

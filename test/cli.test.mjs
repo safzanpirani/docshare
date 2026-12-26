@@ -361,6 +361,33 @@ test('CLI continues a folder and piped input as long as the bytes are the same',
   }
 })
 
+test('CLI does not continue the upload of another owner', async (t) => {
+  let broken = true
+  const { file, url, seen, start, env } = await setup(t, ({ url, send }) => {
+    if (!broken || url !== '/api/doc/finalize') return false
+    send({ error: 'interrupted' }, 500)
+    return true
+  })
+  const pipe = () => {
+    const run = start('-')
+    run.child.stdin.end('piped')
+    return run
+  }
+  for (const run of [() => start(file), pipe]) {
+    const { begun } = seen
+    env.DOCSHARE_OWNER_TOKEN = 'test-owner-token-only'
+    broken = true
+    await assert.rejects(run(), { code: 2 })
+    broken = false
+    env.DOCSHARE_OWNER_TOKEN = 'another-owner-token'
+    const other = await run()
+    assert.doesNotMatch(other.stderr, /Continuing/)
+    assert.match(other.stdout, new RegExp(`^${url}/d/example${begun + 2}/`))
+    env.DOCSHARE_OWNER_TOKEN = 'test-owner-token-only'
+    assert.match((await run()).stdout, new RegExp(`^${url}/d/example${begun + 1}/`))
+  }
+})
+
 test('CLI make-room says an upload fits only when it knows the size', async (t) => {
   const { start } = await setup(t, ({ url, send }) => {
     if (url !== '/api/make-room') return false
