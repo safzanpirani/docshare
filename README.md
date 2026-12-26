@@ -193,9 +193,16 @@ cat > .dev.vars <<'EOF'
 R2_ACCESS_KEY_ID="..."
 R2_SECRET_ACCESS_KEY="..."
 GEMINI_API_KEY="..."
+PUBLIC_ORIGIN="http://localhost:8787"
 EOF
-npm run dev -- --var PUBLIC_ORIGIN:http://localhost:8787
+npx wrangler dev --host localhost:8787 --local-protocol http --upstream-protocol http
 ```
+`PUBLIC_ORIGIN` has to be the address you open: links are made from it, and pages
+from any other address may not list or delete uploads. Without `--host`, wrangler
+passes every request on as one for docs.safzan.dev, and the local page gets 403
+`forbidden_origin`. For another port, change it in both places and add `--port`.
+For the command line tool set `DOCSHARE_ENDPOINT=http://localhost:8787`.
+
 Everything works against local storage, except the older presigned upload, which
 talks to the real R2 S3 endpoint and needs the bucket, token and CORS.
 
