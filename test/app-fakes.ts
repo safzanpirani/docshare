@@ -77,7 +77,7 @@ export class MemoryR2 {
   resumeMultipartUpload(key: string, uploadId: string) {
     const job = () => {
       const j = this.open.get(uploadId)
-      if (!j || j.key !== key) throw new Error('no such upload')
+      if (!j || j.key !== key) throw new Error('The specified multipart upload does not exist. (10024)')
       return j
     }
     return {
@@ -91,7 +91,7 @@ export class MemoryR2 {
         await this.put(key, await new Blob(parts.map((p) => j.parts.get(p.partNumber) as unknown as ArrayBuffer)).arrayBuffer(), { httpMetadata: { contentType: j.contentType } })
         this.open.delete(uploadId)
       },
-      abort: async () => { this.open.delete(uploadId) },
+      abort: async () => { job(); this.open.delete(uploadId) },
     }
   }
 

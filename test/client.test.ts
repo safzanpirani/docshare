@@ -32,6 +32,22 @@ it('restarts rather than combining parts when the selected file changed under th
   } finally { vi.unstubAllGlobals() }
 })
 
+it('takes a full storage at the end as final and forgets the upload', async () => {
+  const file = new File(['new'], 'clip.mp4', { lastModified: 1 })
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('new'))
+  const job = { id: 'a', at: Date.now(), partSize: 3, parts: 1, etags: { 1: 'x' }, hashes: { 1: btoa(String.fromCharCode(...new Uint8Array(hash))) } }
+  let saved = JSON.stringify({ 'clip.mp4|3|1': job })
+  vi.stubGlobal('localStorage', { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value } })
+  const finalize = vi.fn(async () => Response.json({ error: 'storage_full' }, { status: 507 }))
+  vi.stubGlobal('fetch', finalize)
+  try {
+    await expect(sendFile(file, { begin: vi.fn(), signal: new AbortController().signal, onProgress: () => {}, onState: () => {} }))
+      .rejects.toMatchObject({ status: 507, code: 'storage_full' })
+    expect(finalize).toHaveBeenCalledOnce()
+    expect(saved).toBe('{}')
+  } finally { vi.unstubAllGlobals() }
+})
+
 it('does not upload when cancelled while waiting for admission', async () => {
   const stop = new AbortController()
   const begin = async () => { stop.abort(); return { id: 'cancelled', parts: 1 } }

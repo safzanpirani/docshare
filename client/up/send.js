@@ -140,7 +140,8 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
         forget(file)
         return { ...done, url: job.url, filename: job.filename }
       } catch (e) {
-        if ((e instanceof ApiError && e.status < 500) || attempt >= 4) throw e
+        // 507 is a refusal, not a fault: the server has deleted the parts.
+        if ((e instanceof ApiError && (e.status < 500 || e.status === 507)) || attempt >= 4) throw e
         await sleep(1500 * attempt, signal)
       }
     }

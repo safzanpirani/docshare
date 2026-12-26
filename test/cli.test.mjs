@@ -56,6 +56,55 @@ test('CLI resumes only unchanged files, prints the finalized expiry, and falls b
   assert.deepEqual(uploads, [['old', 'session-example1'], ['new', 'session-example2'], ['new', undefined]])
 })
 
+// A small server and one file, for the tests that only differ in the answers.
+async function setup(t, answer) {
+  const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'a.txt')
+  await writeFile(file, 'hello')
+  const seen = { begun: 0, sent: 0 }
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const send = (value, status = 200) => { res.writeHead(status); res.end(JSON.stringify(value)) }
+    if (req.url === '/api/doc/multipart') seen.begun++
+    if (req.url.startsWith('/api/doc/part/')) seen.sent++
+    if (await answer({ url: req.url, body, send, seen })) return
+    if (req.url === '/api/doc/multipart') {
+      const id = `example${seen.begun}`
+      const { size, filename } = JSON.parse(body)
+      return send({ id, partSize: 1048576, parts: Math.ceil(size / 1048576), uploadId: `session-${id}`, downloadUrl: `${url}/d/${id}/${filename}`, expiresAt: 1000 })
+    }
+    if (req.url.startsWith('/api/doc/part/')) return send({ etag: 'stored' })
+    if (req.url === '/api/doc/finalize') return send({ id: JSON.parse(body).id, expiresAt: 9000 })
+    return send({}, 404)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const url = `http://127.0.0.1:${server.address().port}`
+  const start = (...args) => {
+    const done = promisify(execFile)('bash', ['skills/docshare/upload.sh', ...args], {
+      env: { PATH: process.env.PATH, HOME: dir, DOCSHARE_ENDPOINT: url, DOCSHARE_OWNER_TOKEN: 'test-owner-token-only' }, timeout: 20000,
+    })
+    done.catch(() => undefined) // the test awaits it later
+    return done
+  }
+  return { dir, file, url, seen, start }
+}
+
+test('CLI starts over when the server no longer knows a finished transfer', async (t) => {
+  let lost = false
+  const { file, url, seen, start } = await setup(t, ({ url, body, send }) => {
+    if (url !== '/api/doc/finalize' || JSON.parse(body).id !== 'example1') return false
+    send({ error: lost ? 'not_found' : 'interrupted' }, lost ? 404 : 500)
+    return true
+  })
+  await assert.rejects(start(file), { code: 2 })
+  lost = true
+  assert.equal((await start(file)).stdout, `${url}/d/example2/a.txt\n`)
+  assert.equal(seen.begun, 2)
+})
+
 test('CLI sends a still and the picture size with a video', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

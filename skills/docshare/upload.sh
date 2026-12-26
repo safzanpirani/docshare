@@ -488,6 +488,8 @@ upload_one() { # upload_one <path> <name>
   fi
   # Refused for good (a cap, a vanished upload): the parts are of no use then.
   case "$STATUS" in 2*|4*|507) rm -rf "$job" ;; esac
+  # The server forgot an upload from an earlier run: begin again, once.
+  case "$resumed$STATUS" in 1400|1404|1410) say "Starting over"; upload_one "$path" "$name"; return ;; esac
   ok || fail_response "$name: finalize"
   UPLOADED+=("$id")
   [ "$TOGETHER" = 0 ] || return 0

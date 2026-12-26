@@ -676,6 +676,8 @@ function mediaFacts(value: unknown): Pick<DocMeta, 'width' | 'height' | 'duratio
   }
 }
 
+const UPLOAD_GONE = { error: 'not_found', hint: 'This upload has ended or was never started. Upload the file again.' }
+
 // Step 3 is required: publish an immutable snapshot and charge its actual size.
 // The still-valid PUT URL can only overwrite pending/, never the shared object.
 app.post('/api/doc/finalize', async (c) => {
@@ -692,7 +694,7 @@ app.post('/api/doc/finalize', async (c) => {
 
   const metaObj = await c.env.BUCKET.get(`meta/${id}.json`)
   const meta = metaObj ? await metaObj.json<DocMeta>() : undefined
-  if (!meta || !meta.uploaderTag) return c.json({ error: 'not_found' }, 404)
+  if (!meta || !meta.uploaderTag) return c.json(UPLOAD_GONE, 404)
   if (meta.finalized) {
     if (!(await c.env.BUCKET.head(`doc/${id}`))) return c.json({ error: 'not_found' }, 404)
     return c.json({ id, size: meta.size, uploadedAt: meta.uploadedAt, expiresAt: meta.expiresAt, finalized: true })
@@ -781,25 +783,26 @@ async function finalizeParts(
   if (parts.some((p, i) => p.partNumber !== i + 1 || !p.etag)) {
     return c.json({ error: 'missing_parts', parts: meta.parts, hint: 'Send every part as {"partNumber", "etag"}.' }, 400)
   }
-  const upload = c.env.BUCKET.resumeMultipartUpload(`doc/${id}`, meta.uploadId!)
+  // No cap counts unfinished parts, so a refused upload ends here. Its record goes
+  // with the parts: a repeated finalize must get 404, not work on a dead upload.
+  const refuse = async <T extends { hint: string }>(refusal: T, status: 429 | 507) => {
+    await deleteUpload(c.env, id, ip, undefined)
+    return c.json({ ...refusal, hint: `${refusal.hint} The parts of this upload are deleted: start it again, do not repeat finalize.` }, status)
+  }
   if (!(await withinStorageCap(c.env.QUOTA, size, cfg.maxTotalBytes))) {
-    await upload.abort()
-    return c.json(await storageFullBody(c.env.QUOTA, cfg.maxTotalBytes), 507)
+    return refuse(await storageFullBody(c.env.QUOTA, cfg.maxTotalBytes), 507)
   }
   const uploadedAt = Date.now()
   const expiresAt = uploadedAt + cfg.ttlMs
   const charged = meta.dailyCharged !== false
   if (charged) {
     const quota = await chargeDailyTag(c.env.QUOTA, meta.uploaderTag!, size, cfg.dailyCount, cfg.dailyBytes)
-    if (!quota.ok) {
-      await upload.abort()
-      return c.json(quotaErrorBody(quota), 429)
-    }
+    if (!quota.ok) return refuse(quotaErrorBody(quota), 429)
   }
   let storageCharged = false
   try {
     // A retry after a lost response finds the object already joined.
-    if (!(await c.env.BUCKET.head(`doc/${id}`))) await upload.complete(parts)
+    if (!(await c.env.BUCKET.head(`doc/${id}`))) await c.env.BUCKET.resumeMultipartUpload(`doc/${id}`, meta.uploadId!).complete(parts)
     await addStorageUsed(c.env.QUOTA, size)
     storageCharged = true
     const { uploadId: _, parts: __, ...rest } = meta
@@ -811,6 +814,11 @@ async function finalizeParts(
     if (charged) await refundDaily(c.env.QUOTA, ip, size, uploadedAt, meta.uploaderTag, true)
     if (storageCharged) await addStorageUsed(c.env.QUOTA, -size)
     console.error('finalize_parts_failed', (e as Error).message)
+    // R2 no longer has the parts (its NoSuchUpload), so no retry can work.
+    if ((e as Error).message.includes('(10024)')) {
+      await deleteUpload(c.env, id, ip, undefined)
+      return c.json(UPLOAD_GONE, 404)
+    }
     return c.json({ error: 'finalize_failed', hint: 'Retry finalize with the same parts. If it fails again, upload the file again.' }, 502)
   }
   return c.json({ id, size, uploadedAt, expiresAt, finalized: true })

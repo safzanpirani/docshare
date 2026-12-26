@@ -331,6 +331,39 @@ describe('upload in parts', () => {
     expect(bucket().open.get(up.uploadId)?.parts.size).toBe(0)
   })
 
+  it.each([
+    ['storage', 507, 'storage_full', () => { env.MAX_TOTAL_BYTES = String(size - 1) }, () => { env.MAX_TOTAL_BYTES = '9000000000' }],
+    ['the day', 429, 'daily_bytes', () => { env.DOC_DAILY_BYTES = String(size - 1) }, () => { env.DOC_DAILY_BYTES = '9000000000' }],
+  ])('ends an upload for good when %s is full at the end', async (_cap, status, error, fill, free) => {
+    const up = await begin()
+    for (const [n, bytes] of [[1, file.subarray(0, PART)], [2, file.subarray(PART)]] as const) await part(up.id, up.uploadId, n, bytes)
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1])
+    await call(`/api/doc/poster/${up.id}`, { method: 'PUT', body: jpeg, headers: { 'x-upload-id': up.uploadId, 'content-length': '5' } })
+    const finalize = () => json('/api/doc/finalize', { id: up.id, parts: [1, 2].map((n) => ({ partNumber: n, etag: `etag-${n}` })) })
+    fill()
+    const refused = await finalize()
+    expect(refused.status).toBe(status)
+    expect(await refused.json()).toMatchObject({ error })
+    expect(bucket().open.size).toBe(0)
+    expect([...bucket().store.keys()]).toEqual([])
+    // Whether there is room again or not, the answer stays the same.
+    expect((await finalize()).status).toBe(404)
+    free()
+    expect((await finalize()).status).toBe(404)
+    expect((await part(up.id, up.uploadId, 1, file.subarray(0, PART))).status).toBe(404)
+    expect(await (await call('/api/usage')).json()).toMatchObject({ daily: { count: 0, bytes: 0 }, storage: { used: 0 } })
+  })
+
+  it('says not found, and charges nothing, when the parts are gone but the record is not', async () => {
+    const up = await begin()
+    await bucket().resumeMultipartUpload(`doc/${up.id}`, up.uploadId).abort()
+    const finalize = () => json('/api/doc/finalize', { id: up.id, parts: [1, 2].map((n) => ({ partNumber: n, etag: `etag-${n}` })) })
+    expect((await finalize()).status).toBe(404)
+    expect((await finalize()).status).toBe(404)
+    expect([...bucket().store.keys()]).toEqual([])
+    expect(await (await call('/api/usage')).json()).toMatchObject({ daily: { count: 0, bytes: 0 }, storage: { used: 0 } })
+  })
+
   it('never shows the upload secret', async () => {
     const up = await begin()
     expect(await (await call(`/api/info/${up.id}`)).text()).not.toContain(up.uploadId)

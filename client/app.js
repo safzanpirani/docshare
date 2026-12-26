@@ -759,6 +759,7 @@ function explain(e) {
   const words = {
     rate_limited: 'rate limited — wait a minute', daily_count: 'daily upload limit reached', daily_bytes: 'daily size limit reached',
     storage_full: 'service storage is full — delete a file or try later', too_large: `file too large (${fmtSize(max)} max)`,
+    not_found: 'this upload has ended — try again',
     unsupported_format: 'image format rejected by server', format_mismatch: 'image format rejected by server',
   }
   if (words[e.code]) return words[e.code]
