@@ -106,8 +106,11 @@ export function sanitizeFilename(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? 'file'
   const cleaned = base.replace(/[\x00-\x1f\x7f]/g, '').trim()
   if (!cleaned || cleaned === '.' || cleaned === '..') return 'file'
+  // The ending decides the type, the page and which app opens the download.
+  const ending = /(?:\.tar)?\.[^.\s]{1,12}$/i.exec(cleaned)?.[0] ?? ''
+  const short = cleaned.length > 200 ? cleaned.slice(0, 200 - ending.length) + ending : cleaned
   // A split surrogate (including one cut at the limit) breaks encodeURIComponent.
-  return cleaned.slice(0, 200).replace(/[\ud800-\udfff]/gu, '\ufffd')
+  return short.replace(/[\ud800-\udfff]/gu, '\ufffd')
 }
 
 // Header-safe fallback for the legacy `filename=` param (RFC 6266 keeps the

@@ -41,6 +41,18 @@ describe('sanitizeFilename', () => {
     expect(encodeURIComponent(name)).toBe('a'.repeat(199) + '%EF%BF%BD')
   })
 
+  it('keeps the ending of a name that is too long', () => {
+    for (const ending of ['.apk', '.tar.gz', '.webmanifest']) {
+      const name = sanitizeFilename('a'.repeat(240) + ending)
+      expect(name).toBe('a'.repeat(200 - ending.length) + ending)
+      expect(sanitizeFilename(name)).toBe(name)
+    }
+    // A dot somewhere in a long title is not an ending.
+    expect(sanitizeFilename('a. ' + 'b'.repeat(240))).toBe('a. ' + 'b'.repeat(197))
+    // An emoji cut in half must not break the link.
+    expect(sanitizeFilename('a'.repeat(195) + '\u{1f600}'.repeat(20) + '.mp4')).toBe('a'.repeat(195) + '\ufffd.mp4')
+  })
+
   it('keeps unicode names intact', () => {
     expect(sanitizeFilename('résumé — final.pdf')).toBe('résumé — final.pdf')
   })
