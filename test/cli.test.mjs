@@ -526,7 +526,8 @@ test('CLI finds an upload that the version before had finished without an answer
   let mine
   const { dir, file, url, seen, start } = await setup(t, ({ url, send }) => {
     if (url !== '/api/mine') return false
-    send({ items: mine, admin: false })
+    if (mine) send({ items: mine, admin: false })
+    else send({ error: 'unavailable' }, 503)
     return true
   })
   const unfinished = join(dir, '.local/state/docshare/unfinished')
@@ -543,8 +544,11 @@ test('CLI finds an upload that the version before had finished without an answer
     await writeFile(join(job, id, '1'), 'stored')
   }
   const items = (matchedBy) => [{ kind: 'doc', id: 'other1', matchedBy: 'token' }, { kind: 'doc', id, filename: 'a.txt', matchedBy }]
-  mine = items('token')
+  // No answer: the file does not go up a second time, and the next run asks again.
   await remember()
+  await assert.rejects(start(file))
+  assert.deepEqual([seen.begun, seen.sent], [0, 0])
+  mine = items('token')
   const { stdout, stderr } = await start(file)
   assert.equal(stdout, `${url}/d/${id}/a.txt\n`)
   assert.match(stderr, /Until Thu 1 Jan/) // from the answer, not from the receipt

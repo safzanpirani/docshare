@@ -559,6 +559,7 @@ adopt_old_job() { # uses the variables of upload_one
   old="$UNFINISHED/$(printf '%s|%s:%s' "$ENDPOINT" "$(file_key "$path" "$name" "$size")" "$changed" | cksum | tr ' ' -)"
   [ -s "$old/begin" ] && [ ! -e "$job" ] || return 0
   api GET /api/mine
+  ok || fail_response "$name" # not knowing is not a no: it would go up a second time
   mine=$(json_items "$BODY" | grep -F "\"id\":\"$(json_field "$(cat "$old/begin")" id)\"") || return 0
   [ "$(json_field "$mine" matchedBy)" = token ] || return 0
   printf '%s' "$changed" >"$old/changed" && mv "$old" "$job" || cannot_save "$name"
