@@ -240,12 +240,36 @@ describe('text recognition', () => {
     expect(await (await json('/api/ocr/abcd1234', {})).json()).toMatchObject({ text: 'hello', cached: true })
   })
 
+  it('asks Gemini once when two people want the text of one picture', async () => {
+    const first = json('/api/ocr/abcd1234', {}), second = json('/api/ocr/abcd1234', {})
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+    await new Promise((done) => setTimeout(done, 20))
+    expect(fetch).toHaveBeenCalledOnce()
+    answer()
+    const answers = await Promise.all([first, second].map(async (r) => await (await r).json() as { text: string; cached: boolean }))
+    expect(answers.map((a) => a.text)).toEqual(['hello', 'hello'])
+    expect(answers.map((a) => a.cached).sort()).toEqual([false, true])
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('lets the next person try when Gemini fails', async () => {
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('busy', { status: 503 }))
+    const first = json('/api/ocr/abcd1234', {}), second = json('/api/ocr/abcd1234', {})
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    answer()
+    expect((await Promise.all([first, second])).map((r) => r.status).sort()).toEqual([200, 502])
+  })
+
   it('keeps no text of a picture that was deleted meanwhile', async () => {
     const ocr = json('/api/ocr/abcd1234', {})
     await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
     expect((await call('/i/abcd1234.webp', { method: 'DELETE' })).status).toBe(200)
+    // Not even for a moment: the server may stop right after writing it.
+    const put = vi.spyOn(bucket(), 'put')
     answer()
     expect((await ocr).status).toBe(404)
+    expect(put).not.toHaveBeenCalled()
     expect(bucket().store.has('img/abcd1234.ocr.json')).toBe(false)
   })
 })

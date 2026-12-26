@@ -472,42 +472,52 @@ app.post('/api/ocr/:id', async (c) => {
 
   const found = await findImage(c.env.BUCKET, id)
   if (!found) return c.json({ error: 'not_found' }, 404)
-  const uploadedAt = Number(found.head.customMetadata?.uploadedAt) || found.head.uploaded.getTime()
-  if (uploadedAt + readConfig(c.env).ttlMs <= Date.now()) return c.json({ error: 'expired' }, 410)
+  if (imageEnded(c.env, found.head)) return c.json({ error: 'expired' }, 410)
 
-  const cached = await c.env.BUCKET.get(`img/${id}.ocr.json`)
-  if (cached) {
-    const data = await cached.json<{ text: string; ranAt: number; model: string }>()
-    return c.json({ ...data, cached: true })
+  const fromCache = async () => {
+    const cached = await c.env.BUCKET.get(`img/${id}.ocr.json`)
+    return cached ? c.json({ ...await cached.json<OcrText>(), cached: true }) : undefined
   }
+  const known = await fromCache()
+  if (known) return known
 
-  const image = await c.env.BUCKET.get(found.key)
-  if (!image) return c.json({ error: 'not_found' }, 404)
-  const bytes = await image.arrayBuffer()
-
-  const model = c.env.GEMINI_MODEL || 'gemini-3.1-flash-lite'
-  let text: string
-  try {
-    text = await runOcr(bytes, contentTypeFor(found.format), c.env.GEMINI_API_KEY, model)
-  } catch (e) {
-    // The upstream message can carry request details; log it, return a bare
-    // failure so provider internals don't reach the client.
-    console.error('ocr_failed', (e as Error).message)
-    return c.json({ error: 'ocr_failed' }, 502)
+  // Gemini works outside the ledger's queue, but the ledger lets one request at a
+  // time read a picture (POST) and keeps the text (PUT) or gets none (DELETE).
+  const ledger = (method: string, body?: string) =>
+    c.env.LEDGER.get(c.env.LEDGER.idFromName('uploads')).fetch(new Request(`https://ledger/internal/ocr/${id}`, { method, body }))
+  const read = async () => {
+    await ledger('POST')
+    let payload: OcrText | undefined
+    try {
+      // Whoever read it before us has left the text there.
+      const justRead = await fromCache()
+      if (justRead) return justRead
+      const image = await c.env.BUCKET.get(found.key)
+      if (!image) return c.json({ error: 'not_found' }, 404)
+      const model = c.env.GEMINI_MODEL || 'gemini-3.1-flash-lite'
+      const text = await runOcr(await image.arrayBuffer(), contentTypeFor(found.format), c.env.GEMINI_API_KEY, model)
+      payload = { text, ranAt: Date.now(), model }
+    } catch (e) {
+      // The upstream message can carry request details; log it, return a bare
+      // failure so provider internals don't reach the client.
+      console.error('ocr_failed', (e as Error).message)
+      return c.json({ error: 'ocr_failed' }, 502)
+    } finally {
+      if (!payload) await ledger('DELETE')
+    }
+    const kept = await ledger('PUT', JSON.stringify(payload))
+    return kept.status === 404 ? c.json({ error: 'not_found' }, 404) : c.json({ ...payload, cached: false })
   }
-
-  const payload = { text, ranAt: Date.now(), model }
-  await c.env.BUCKET.put(`img/${id}.ocr.json`, JSON.stringify(payload), {
-    httpMetadata: { contentType: 'application/json' },
-  })
-  // This route runs outside the ledger's queue, so the picture can be deleted while
-  // Gemini reads it. Its text must not outlive it.
-  if (!(await c.env.BUCKET.head(found.key))) {
-    await c.env.BUCKET.delete(`img/${id}.ocr.json`)
-    return c.json({ error: 'not_found' }, 404)
-  }
-  return c.json({ ...payload, cached: false })
+  const answer = read()
+  // Others may be waiting for this text, also when this person has gone.
+  c.executionCtx.waitUntil(answer)
+  return answer
 })
+
+type OcrText = { text: string; ranAt: number; model: string }
+
+const imageEnded = (env: Bindings, head: R2Object) =>
+  (Number(head.customMetadata?.uploadedAt) || head.uploaded.getTime()) + readConfig(env).ttlMs <= Date.now()
 
 // ----------------------------------------------------------------------------
 // DOCS — any non-image file. Uploaded straight to R2 via a presigned PUT URL
@@ -1310,6 +1320,9 @@ function chargedDocSize(meta: DocMeta | undefined, fallback: number): number {
 export class UploadLedger {
   private tail: Promise<unknown> = Promise.resolve()
   private readonly counters: CounterStore
+  // Pictures whose text is being read, and who waits for that. The picture itself
+  // stays outside: beside a large upload it could exceed the memory of this object.
+  private readonly reading = new Map<string, { over: Promise<void>; end: () => void; timer: ReturnType<typeof setTimeout> }>()
 
   constructor(private readonly state: DurableObjectState, private readonly env: Bindings) {
     this.counters = durableCounters(state.storage)
@@ -1326,7 +1339,9 @@ export class UploadLedger {
     if (gone) {
       return recall(this.state.storage, gone[1]).then((t) => t ? Response.json(t) : new Response(null, { status: 404 }))
     }
-    const result = this.tail.then(async () => {
+    const ocr = /^\/internal\/ocr\/([A-Za-z0-9]+)$/.exec(new URL(req.url).pathname)
+    if (ocr) return req.method === 'POST' ? this.beginReading(ocr[1]) : this.endReading(ocr[1], req)
+    return this.queued(async () => {
       if (new URL(req.url).pathname === '/internal/reconcile') {
         await reconcileStorage(this.counters, this.env.BUCKET)
         await pruneCounters(this.state.storage)
@@ -1335,8 +1350,40 @@ export class UploadLedger {
       }
       return app.fetch(req, { ...this.env, QUOTA: this.counters, GONE: this.state.storage }, this.state as unknown as ExecutionContext)
     })
+  }
+
+  private queued(work: () => Promise<Response>): Promise<Response> {
+    const result = this.tail.then(work)
     this.tail = result.catch(() => undefined)
     return result
+  }
+
+  private async beginReading(id: string): Promise<Response> {
+    for (let other; (other = this.reading.get(id));) await other.over
+    let end = () => {}
+    const over = new Promise<void>((done) => { end = () => { this.reading.delete(id); done() } })
+    // Longer than Gemini gets: a request that was cut off never says that it is over.
+    this.reading.set(id, { over, end, timer: setTimeout(() => end(), 90_000) })
+    return new Response(null, { status: 204 })
+  }
+
+  private async endReading(id: string, req: Request): Promise<Response> {
+    const turn = this.reading.get(id)
+    if (turn) clearTimeout(turn.timer)
+    try {
+      if (req.method === 'DELETE') return new Response(null, { status: 204 })
+      const text = await req.text()
+      // In the queue, because the text of a picture must not outlive it: a delete comes
+      // before this and leaves no picture, or after it and takes the text along.
+      return await this.queued(async () => {
+        const found = await findImage(this.env.BUCKET, id)
+        if (!found || imageEnded(this.env, found.head)) return new Response(null, { status: 404 })
+        await this.env.BUCKET.put(`img/${id}.ocr.json`, text, { httpMetadata: { contentType: 'application/json' } })
+        return new Response(null, { status: 204 })
+      })
+    } finally {
+      turn?.end()
+    }
   }
 }
 
