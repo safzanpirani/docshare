@@ -521,6 +521,43 @@ test('CLI does not continue the upload of another owner', async (t) => {
   }
 })
 
+test('CLI finds an upload that the version before had finished without an answer', async (t) => {
+  let mine
+  const { dir, file, url, seen, start } = await setup(t, ({ url, send }) => {
+    if (url !== '/api/mine') return false
+    send({ items: mine, admin: false })
+    return true
+  })
+  const unfinished = join(dir, '.local/state/docshare/unfinished')
+  const id = 'finished1'
+  // As that version named and wrote it.
+  const remember = async () => {
+    const { stdout } = await promisify(execFile)('bash', ['-c', `
+      stamp=$(stat -Lc '%d:%i:%s:%y:%z' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm:%Fc' "$1")
+      printf '%s|%s|%s|%s|%s' "$2" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" a.txt 5 "$stamp" | cksum | tr ' ' -`, '-', file, url])
+    const job = join(unfinished, stdout.trim())
+    await mkdir(join(job, id), { recursive: true })
+    await writeFile(join(job, 'begin'), JSON.stringify({ id, partSize: 1048576, parts: 1, uploadId: 'session', downloadUrl: `${url}/d/${id}/a.txt`, expiresAt: 1000 }))
+    await writeFile(join(job, 'upload-header'), 'x-upload-id: session\n')
+    await writeFile(join(job, id, '1'), 'stored')
+  }
+  const items = (matchedBy) => [{ kind: 'doc', id: 'other1', matchedBy: 'token' }, { kind: 'doc', id, filename: 'a.txt', matchedBy }]
+  mine = items('token')
+  await remember()
+  const { stdout, stderr } = await start(file)
+  assert.equal(stdout, `${url}/d/${id}/a.txt\n`)
+  assert.match(stderr, /Until Thu 1 Jan/) // from the answer, not from the receipt
+  assert.deepEqual([seen.begun, seen.sent], [0, 0])
+  assert.deepEqual(await readdir(unfinished), [])
+
+  // Another owner's, or never finished.
+  for (const [i, list] of [items('admin'), []].entries()) {
+    mine = list
+    await remember()
+    assert.equal((await start(file)).stdout, `${url}/d/example${i + 1}/a.txt\n`)
+  }
+})
+
 test('CLI make-room says an upload fits only when it knows the size', async (t) => {
   const { start } = await setup(t, ({ url, send }) => {
     if (url !== '/api/make-room') return false

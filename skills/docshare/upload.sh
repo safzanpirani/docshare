@@ -304,16 +304,19 @@ whose() { printf '%s|%s' "$ENDPOINT" "$(owner_token)"; }
 # The same file (or folder, or piped input), unchanged, on the same server, for
 # the same owner.
 job_dir() { # job_dir <path> <name> <size>
-  local stamp
   # The zip of a folder and the copy of piped input are new files every time.
   if [ "$1" = "$TMPIN" ] || { [ -n "$TMPZIP" ] && [ "${1#"$TMPZIP"/}" != "$1" ]; }; then
     printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s' "$(whose)" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
     return
   fi
+  printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s' "$(whose)" "$(file_key "$@")" | cksum | tr ' ' -)"
+}
+file_key() { # file_key <path> <name> <size>
+  local stamp
   # Seconds alone miss a same-size rewrite. Follow symlinks and include file
   # identity. For a rewrite that kept the modification time see same_parts.
   stamp=$(stat -Lc '%d:%i:%s:%y' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm' "$1") || return 1
-  printf '%s/%s%s' "$UNFINISHED" "$TOGETHER_JOBS" "$(printf '%s|%s|%s|%s|%s' "$(whose)" "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp" | cksum | tr ' ' -)"
+  printf '%s|%s|%s|%s' "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")" "$2" "$3" "$stamp"
 }
 
 # Moves with every rewrite, but also with a tag or a permission, and by itself
@@ -546,6 +549,18 @@ earlier_ids() { # what earlier runs of the same --together have sent or begun
     [ ! -s "$begun" ] || printf '%s ' "$(json_field "$(cat "$begun")" id)"
   done
 }
+# The version of 25 December named its uploads without the owner and noted no
+# checksums. The time of the last change was in the name, so the file is the
+# same; whether the upload is finished, and ours, only the server knows.
+adopt_old_job() { # uses the variables of upload_one
+  local old mine
+  old="$UNFINISHED/$(printf '%s|%s:%s' "$ENDPOINT" "$(file_key "$path" "$name" "$size")" "$changed" | cksum | tr ' ' -)"
+  [ -s "$old/begin" ] && [ ! -e "$job" ] || return 0
+  api GET /api/mine
+  mine=$(json_items "$BODY" | grep -F "\"id\":\"$(json_field "$(cat "$old/begin")" id)\"") || return 0
+  [ "$(json_field "$mine" matchedBy)" = token ] || return 0
+  printf '%s' "$changed" >"$old/changed" && mv "$old" "$job" || cannot_save "$name"
+}
 upload_one() { # upload_one <path> <name>
   local path=$1 name=$2 size mime body id puturl dlurl progress attempt waited=0
   local route=/api/doc/multipart uploadid="" partsize=0 parts=0 job="" sent="" resumed=0 changed
@@ -561,6 +576,7 @@ upload_one() { # upload_one <path> <name>
   job=$(job_dir "$path" "$name" "$size")
   changed=$(change_time "$path")
   lock_job "$name"
+  adopt_old_job
   if [ -s "$job/begin" ]; then
     STATUS=200; BODY=$(cat "$job/begin"); resumed=1
     case " ${UPLOADED[*]-} " in
