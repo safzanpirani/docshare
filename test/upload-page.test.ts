@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 // its own tests; here one file fails admission and another is cancelled.
 const send = vi.hoisted(() => ({ sendFile: vi.fn(), api: vi.fn(), forget: vi.fn(), ApiError: Error }))
 vi.mock('../client/up/send.js', () => send)
+const images = vi.hoisted(() => ({ encodeImage: vi.fn() }))
+vi.mock('../client/up/images.js', () => images)
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -88,4 +90,15 @@ it('names pasted text after the date and time on the person\'s own clock', async
   page.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { items: [], getData: () => 'some text' } }))
   await vi.waitFor(() => expect(send.sendFile).toHaveBeenCalled())
   expect(send.sendFile.mock.calls[0][0].name).toBe('snippet-2026-12-26T01-02-03.txt')
+})
+
+it('says that a picture was made smaller', async () => {
+  const { get, copy } = await openPage()
+  images.encodeImage.mockResolvedValue({ blob: new Blob(['x'], { type: 'image/webp' }), reduced: '655 × 16383' })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: 'a', url: '/i/a.webp', format: 'webp', size: 1 })))
+  const picker = get('file-input')
+  picker.files = [new File(['x'], 'chat.png', { type: 'image/png' })]
+  picker.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('/i/a.webp'))
+  expect((get('drop-status') as unknown as { textContent: string }).textContent).toContain('made smaller, 655 × 16383 px')
 })

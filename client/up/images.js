@@ -1,7 +1,10 @@
 // Pictures become WebP (or PNG) before upload: smaller, without the photo's
 // location, and they do not count against the daily file limit.
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024
-const MAX_DIMENSION = 4096
+// By area, so a long screenshot keeps its width. 4096 × 4096 is the largest
+// canvas iPhones draw, 16383 the longest side WebP can hold.
+const MAX_PIXELS = 4096 * 4096
+const MAX_SIDE = 16383
 
 const isWebp = async (blob) => {
   const h = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
@@ -24,13 +27,15 @@ async function encodeInScript(imageData, quality) {
 
 export async function encodeImage(file, format) {
   const bitmap = await createImageBitmap(file).catch(() => { throw new Error('cannot decode image') })
-  const scale = Math.min(1, MAX_DIMENSION / Math.max(bitmap.width, bitmap.height))
-  const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale))
+  const from = bitmap.width
+  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height), Math.sqrt(MAX_PIXELS / (bitmap.width * bitmap.height)))
+  const width = Math.max(1, Math.floor(bitmap.width * scale)), height = Math.max(1, Math.floor(bitmap.height * scale))
   const canvas = Object.assign(document.createElement('canvas'), { width, height })
   const ctx = canvas.getContext('2d')
   ctx.drawImage(bitmap, 0, 0, width, height)
   bitmap.close?.()
-  return format === 'png' ? toPngBlob(canvas, width, height) : toWebpBlob(canvas, ctx, width, height)
+  const out = format === 'png' ? await toPngBlob(canvas, width, height) : { blob: await toWebpBlob(canvas, ctx, width, height), width, height }
+  return { blob: out.blob, reduced: out.width < from ? `${out.width} × ${out.height}` : undefined }
 }
 
 // PNG has no lossy quality control. Reduce dimensions only when necessary,
@@ -40,7 +45,7 @@ export async function toPngBlob(canvas, width, height) {
   while (true) {
     const blob = await new Promise((res) => output.toBlob(res, 'image/png'))
     if (!blob) throw new Error('could not encode PNG')
-    if (blob.size <= MAX_IMAGE_BYTES) return blob
+    if (blob.size <= MAX_IMAGE_BYTES) return { blob, width, height }
     if (width === 1 && height === 1) throw new Error('PNG too large at minimum dimensions')
     const scale = Math.min(0.8, Math.sqrt(MAX_IMAGE_BYTES / blob.size) * 0.9)
     width = Math.max(1, Math.floor(width * scale))

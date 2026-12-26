@@ -10,7 +10,7 @@ import { highlightLines } from '../client/view/highlight.js'
 // @ts-expect-error see above
 import { parseTable, separatorOf } from '../client/view/table.js'
 // @ts-expect-error see above
-import { toPngBlob } from '../client/up/images.js'
+import { encodeImage, toPngBlob } from '../client/up/images.js'
 // @ts-expect-error see above
 import { sendFile } from '../client/up/send.js'
 // @ts-expect-error see above
@@ -142,10 +142,33 @@ it('shrinks a large PNG until it fits, always from the original picture', async 
   })
   ;(globalThis as { document?: unknown }).document = { createElement: () => canvas() }
   const original = canvas(4096, 4096)
-  const blob = await toPngBlob(original, 4096, 4096)
+  const { blob, width, height } = await toPngBlob(original, 4096, 4096)
   delete (globalThis as { document?: unknown }).document
   expect(blob.type).toBe('image/png')
   expect(blob.size).toBeLessThanOrEqual(15 * 1024 * 1024)
   expect(sizes.length).toBeGreaterThan(1)
+  expect([width, height]).toEqual(sizes.at(-1))
   expect(draws.every((d) => d === original)).toBe(true)
+})
+
+it('keeps a long screenshot at its own width and says when a picture had to shrink', async () => {
+  const webp = new Blob(['RIFF....WEBP'], { type: 'image/webp' })
+  const canvas = () => ({ toBlob: (done: (b: Blob) => void) => done(webp), getContext: () => ({ drawImage() {} }) })
+  const made: Array<{ width: number; height: number }> = []
+  vi.stubGlobal('document', { createElement: () => { const c = canvas(); made.push(c as never); return c } })
+  const encode = async (width: number, height: number) => {
+    vi.stubGlobal('createImageBitmap', async () => ({ width, height }))
+    const { reduced } = await encodeImage(new Blob(['x']), 'webp')
+    const c = made.at(-1)!
+    return { width: c.width, height: c.height, reduced }
+  }
+  try {
+    expect(await encode(1080, 12000)).toEqual({ width: 1080, height: 12000, reduced: undefined })
+    expect(await encode(4096, 4096)).toEqual({ width: 4096, height: 4096, reduced: undefined })
+    expect(await encode(800, 20000)).toEqual({ width: 655, height: 16383, reduced: '655 × 16383' })
+    const photo = await encode(8064, 6048)
+    expect(photo.width * photo.height).toBeLessThanOrEqual(4096 * 4096)
+    expect(photo.width).toBeGreaterThan(4096)
+    expect(photo.reduced).toBe(`${photo.width} × ${photo.height}`)
+  } finally { vi.unstubAllGlobals() }
 })

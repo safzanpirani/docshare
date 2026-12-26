@@ -772,12 +772,12 @@ async function uploadImage(file, prefix) {
   const fmt = outputFormat()
   setStatus(`${prefix}converting to ${fmt.toUpperCase()}…`)
   const { encodeImage } = await import('./up/images.js')
-  const encoded = await encodeImage(file, fmt)
+  const { blob: encoded, reduced } = await encodeImage(file, fmt)
   for (;;) {
     setStatus(`${prefix}uploading ${(encoded.size / 1024).toFixed(0)} KB…`)
     const res = await fetch('/api/upload', { method: 'POST', headers: adminHeaders({ 'content-type': encoded.type || `image/${fmt}` }), body: encoded, signal: stop.signal })
     const data = await res.json().catch(() => ({}))
-    if (res.ok) return { kind: 'image', id: data.id, url: data.url, format: data.format, uploadedAt: data.uploadedAt, expiresAt: data.expiresAt, size: data.size }
+    if (res.ok) return { kind: 'image', id: data.id, url: data.url, format: data.format, uploadedAt: data.uploadedAt, expiresAt: data.expiresAt, size: data.size, reduced }
     if (data.error !== 'rate_limited') throw new ApiError(res.status, data)
     await countdown(data.retryAfter || 60, prefix)
   }
@@ -904,8 +904,8 @@ async function handleFiles(files) {
       if (f.uploaded) continue
       stop = new AbortController()
       try {
-        const item = await uploadOne(f, multi ? `${i + 1}/${list.length} · ` : '')
-        list[i] = { uploaded: item }
+        const { reduced, ...item } = await uploadOne(f, multi ? `${i + 1}/${list.length} · ` : '')
+        list[i] = { uploaded: item, reduced }
         added++
         pushRecent(item)
       } catch (e) {
@@ -924,8 +924,10 @@ async function handleFiles(files) {
       setStatus(multi ? `cancelled · ${done.length} uploaded` : 'cancelled')
       return
     }
+    const reduced = list.filter((f) => f.reduced)
     if (multi) {
       let summary = `${done.length} uploaded${remaining ? ` · ${remaining} failed` : ''}`
+      if (reduced.length) summary += ` · ${reduced.length} picture${reduced.length === 1 ? '' : 's'} made smaller`
       if (added && done.length > 1) {
         setStatus('creating group link…')
         try {
@@ -938,7 +940,7 @@ async function handleFiles(files) {
       setStatus(summary, remaining > 0)
     } else if (added) {
       autocopy(done[0].url, 'uploaded · URL copied')
-      setStatus('')
+      setStatus(reduced.length ? `picture was too large · made smaller, ${reduced[0].reduced} px` : '')
     }
   } finally {
     uploading = false
