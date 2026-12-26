@@ -97,11 +97,20 @@ const VIEWS = {
   file: () => import('./view/text.js').then((m) => m.sniff(cfg)),
 }
 const view = TEXT.includes(cfg.kind) ? () => import('./view/text.js').then((m) => m.text(cfg)) : VIEWS[cfg.kind]
-view?.().catch((e) => {
+let note
+const start = () => view?.().catch((e) => {
   console.error(e)
   // Text already sits in the page; everything else falls back to downloading.
-  if (!$('source')) fallback(`This ${cfg.kind === 'zip' ? 'archive' : 'file'} could not be opened here.`)
+  // An empty source is only the place kept for a file that never arrived.
+  const source = $('source')
+  if (!source || !cfg.complete && !source.textContent) return fallback(`This ${cfg.kind === 'zip' ? 'archive' : 'file'} could not be opened here.`)
+  if (cfg.complete) return
+  note?.remove()
+  note = el('p', { class: 'note', role: 'alert' }, 'Only the first part could be loaded. ',
+    button('Try again', () => { note.textContent = 'Loading the rest…'; start() }))
+  source.after(note)
 })
+start()
 
 export function fallback(message) {
   $('tools').hidden = true
