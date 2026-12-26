@@ -793,9 +793,13 @@ print_collection() {
 # Links without a target are left out.
 LEFT_OUT=() # their places in the folders to send
 check_links() { # check_links <name> <folder> <folder, no link in its path> <its place in the first one> [folder of a link followed to get here]...
-  local name=$1 root=$2 folder=$3 place=$4 link shown target around
+  local name=$1 root=$2 folder=$3 place=$4 link shown target around list
   shift 4
-  while IFS= read -r -d '' link; do
+  # Through a file: bash 3.2 closes a <(...) only when the outermost function ends,
+  # and breaks off without a word when there are more than about 250.
+  list=$(mktemp "${TMPDIR:-/tmp}/docshare-links.XXXXXX")
+  find "$folder" -type l ! -name .DS_Store ! -name Thumbs.db ! -name desktop.ini -print0 >"$list" || true
+  { rm -f "$list"; while IFS= read -r -d '' link; do
     shown="$link -> $(readlink "$link")"
     if [ ! -e "$link" ]; then
       LEFT_OUT+=("$place${link#"$folder"}")
@@ -811,7 +815,7 @@ check_links() { # check_links <name> <folder> <folder, no link in its path> <its
       case "$around/" in "${target%/}/"*) die "$name: this link leads back into its own folder: $shown. Remove it, then run the command again" 65 ;; esac
     done
     check_links "$name" "$root" "$target" "$place${link#"$folder"}" "${link%/*}" "$@"
-  done < <(find "$folder" -type l ! -name .DS_Store ! -name Thumbs.db ! -name desktop.ini -print0)
+  done; } <"$list"
 }
 
 # Where a link with a target leads in the end. macOS had no "readlink -f" for long.
@@ -836,7 +840,7 @@ folder_path() { # folder_path <dir>
 # archive keeps the folder as its top level, so it unpacks into <dir>/.
 # Callers run it in $(...), so the caller creates $TMPZIP for cleanup to see.
 zip_dir() {
-  local dir parent base out place leave=()
+  local dir parent base out place leave=() follow=-L
   dir=$(folder_path "$1")
   parent=$(dirname "$dir")
   base=$(basename "$dir")
@@ -844,6 +848,9 @@ zip_dir() {
     # As a pattern that matches only this name; both archivers know the backslash.
     case "$place" in "$dir"/*) leave+=("$(printf '%s' "${place#"${parent%/}/"}" | sed 's/[][\\*?^$]/\\&/g')") ;; esac
   done
+  # The signature of a Mac app covers its links: with copies in their place macOS
+  # calls the app damaged. So a folder with an app in it keeps its links as links.
+  if [ "$FOLLOW_LINKS" = 0 ] && [ -n "$(find "$dir" -type l \( -path '*.app/*' -o -path '*.framework/*' \) -print -quit)" ]; then follow=""; fi
   [ -n "$(find -L "$dir" -type f ! -name .DS_Store -print -quit 2>/dev/null)" ] || die "$1: folder is empty" 65
   out=$(mktemp -d "$TMPZIP/z.XXXXXX")/$base.zip
   say "Zipping $base/"
@@ -853,11 +860,11 @@ zip_dir() {
   # bsdtar first: macOS's zip leaves the UTF-8 flag off non-ASCII names, so
   # Windows and Python unpack them garbled.
   if command -v bsdtar >/dev/null; then
-    (cd "$parent" && bsdtar -a -L -cf "$out" --exclude .DS_Store --exclude Thumbs.db --exclude desktop.ini ${leave[@]+"${leave[@]/#/--exclude=^}"} "$base") \
+    (cd "$parent" && bsdtar -a $follow -cf "$out" --exclude .DS_Store --exclude Thumbs.db --exclude desktop.ini ${leave[@]+"${leave[@]/#/--exclude=^}"} "$base") \
       || die "$1: bsdtar failed" 1
   elif command -v zip >/dev/null; then
     # Without the patterns ending in /*, zip would take in a folder that a link with such a name leads to.
-    (cd "$parent" && zip -qr -X "$out" "$base" -x '*/.DS_Store' '*/.DS_Store/*' '*/Thumbs.db' '*/Thumbs.db/*' '*/desktop.ini' '*/desktop.ini/*' ${leave[@]+"${leave[@]}"}) \
+    (cd "$parent" && zip -qr -X $([ -n "$follow" ] || echo -y) "$out" "$base" -x '*/.DS_Store' '*/.DS_Store/*' '*/Thumbs.db' '*/Thumbs.db/*' '*/desktop.ini' '*/desktop.ini/*' ${leave[@]+"${leave[@]}"}) \
       || die "$1: zip failed" 1
   else
     die "uploading a directory needs zip or bsdtar on PATH" "$EX_UNAVAILABLE"
