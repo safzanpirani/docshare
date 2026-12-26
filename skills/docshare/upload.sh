@@ -247,6 +247,11 @@ fail_response() { # fail_response <what>
       extra=" (max $(human_size "$(json_field "$BODY" max)"))" ;;
     *) hint=$(json_field "$BODY" hint) ;;
   esac
+  # Asking once more would delete what this command has just uploaded.
+  case "$MAKE_ROOM$err" in
+    1daily_count|1daily_bytes|1storage_full)
+      hint="deleting your older uploads would not make enough room; try again later, or free space with 'docshare ls' + 'docshare rm'" ;;
+  esac
   echo "docshare: $what: $err$extra" >&2
   [ -z "$hint" ] || echo "docshare: hint: $hint" >&2
   case "$STATUS" in 409|429|507) exit "$EX_LIMIT" ;; *) exit "$EX_SERVER" ;; esac
@@ -460,6 +465,11 @@ viewer_for() { # viewer_for <name> <mime>
 
 UPLOADED=()
 JOB_DIRS=() # of the same uploads
+uploaded_ids() { # as a JSON list
+  local ids=""
+  [ ${#UPLOADED[@]} = 0 ] || ids=$(printf '"%s",' "${UPLOADED[@]}")
+  printf '[%s]' "${ids%,}"
+}
 upload_one() { # upload_one <path> <name>
   local path=$1 name=$2 size mime body id puturl dlurl progress attempt waited=0
   local route=/api/doc/multipart uploadid="" partsize=0 parts=0 job="" sent="" resumed=0 changed
@@ -469,7 +479,7 @@ upload_one() { # upload_one <path> <name>
 
   # 1) presign — reserves an id, charges the daily quota, returns a PUT URL.
   body="{\"filename\":$(json_str "$name"),\"size\":$size,\"contentType\":$(json_str "$mime")"
-  [ "$MAKE_ROOM" = 1 ] && body="$body,\"makeRoom\":true"
+  [ "$MAKE_ROOM" = 1 ] && body="$body,\"makeRoom\":true,\"keep\":$(uploaded_ids)"
   [ "${FORCE:-0}" = 1 ] && body="$body,\"force\":true"
   body="$body}"
   job=$(job_dir "$path" "$name" "$size")
@@ -628,10 +638,9 @@ until_clock() {
 
 # --together: one link for everything this command uploaded.
 print_collection() {
-  local ids url try i
-  ids=$(printf '"%s",' "${UPLOADED[@]}")
+  local url try i
   for try in 1 2 3 4; do
-    api POST /api/collection "{\"ids\":[${ids%,}]}"
+    api POST /api/collection "{\"ids\":$(uploaded_ids)}"
     [ "$try" -lt 4 ] || break
     case "$STATUS" in 429) sleep 60 ;; 507) break ;; 0|5*) sleep $(( try * 2 )) ;; *) break ;; esac
   done

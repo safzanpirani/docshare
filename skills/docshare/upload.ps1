@@ -145,6 +145,10 @@ function Fail($What, $r) {
     'storage_full' { $hint = "rerun with -MakeRoom to delete your oldest uploads, or retry later" }
     'too_large' { $extra = " (max $(Format-Size $b.max))" }
   }
+  # Asking once more would delete what this command has just uploaded.
+  if ($MakeRoom -and @('daily_count', 'daily_bytes', 'storage_full') -contains $b.error) {
+    $hint = "deleting your older uploads would not make enough room; try again later, or free space with 'ls' + 'rm'"
+  }
   [Console]::Error.WriteLine("docshare: ${What}: $($b.error)$extra")
   if ($hint) { [Console]::Error.WriteLine("docshare: hint: $hint") }
   if (@(409, 429, 507) -contains $r.Status) { exit $EX_LIMIT }
@@ -177,6 +181,7 @@ function Get-Mime($Path, $FileName) {
   return 'application/octet-stream'
 }
 
+$script:Uploaded = @()
 function Send-File($Path, $FileName) {
   $size = (Get-Item -LiteralPath $Path).Length
   if ($size -eq 0) { Die "${FileName}: file is empty" 65 }
@@ -185,7 +190,7 @@ function Send-File($Path, $FileName) {
   # 1) presign — reserves an id, charges the daily quota, returns a PUT URL.
   $body = @{ filename = $FileName; size = $size; contentType = $mime }
   if ($Force) { $body.force = $true }
-  if ($MakeRoom) { $body.makeRoom = $true }
+  if ($MakeRoom) { $body.makeRoom = $true; $body.keep = @($script:Uploaded) }
   while ($true) {
     Say "Preparing $FileName ($(Format-Size $size))"
     $r = Invoke-Api 'Post' '/api/doc/presign' $body
@@ -227,6 +232,7 @@ function Send-File($Path, $FileName) {
     $r = Invoke-Api 'Post' '/api/doc/finalize' @{ id = $presign.id }
   }
   if (-not (Test-Ok $r)) { Fail "${FileName}: finalize" $r }
+  $script:Uploaded += $presign.id
 
   $url = $presign.downloadUrl
   if ($Json) {

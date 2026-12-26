@@ -534,7 +534,7 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
 
   const cfg = readConfig(c.env)
 
-  let body: { filename?: unknown; size?: unknown; contentType?: unknown; makeRoom?: unknown; force?: unknown }
+  let body: { filename?: unknown; size?: unknown; contentType?: unknown; makeRoom?: unknown; keep?: unknown; force?: unknown }
   try {
     body = await c.req.json()
   } catch {
@@ -562,7 +562,7 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
   const charged = !admin
   const ownerTag = await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER))
   const evicted = wantsMakeRoom(c, body.makeRoom)
-    ? (await makeRoom(c.env, ip, ownerTag, size, charged, false)).deleted
+    ? (await makeRoom(c.env, ip, ownerTag, size, charged, false, Array.isArray(body.keep) ? body.keep.map(String) : [])).deleted
     : []
 
   // Global storage cap. The bytes are charged to the counter at /finalize with
@@ -1081,7 +1081,8 @@ const roomItem = ({ id, kind, filename, size, uploadedAt }: RoomCandidate): Room
 // owner token are candidates: the IP fallback /api/mine uses for untagged
 // uploads would let one person behind a shared NAT evict another's files, and
 // the admin key does not widen the set either. When the caller can't free
-// enough, nothing is deleted.
+// enough, nothing is deleted. `keep` names uploads to leave alone: those the
+// same command has just made.
 async function makeRoom(
   env: Bindings,
   ip: string,
@@ -1089,6 +1090,7 @@ async function makeRoom(
   bytes: number,
   dailyCharged: boolean,
   dryRun: boolean,
+  keep: string[] = [],
 ): Promise<RoomResult> {
   const cfg = readConfig(env)
   const [storageUsed, daily] = await Promise.all([getStorageUsed(env.QUOTA), readDailyUsage(env.QUOTA, ip)])
@@ -1108,7 +1110,7 @@ async function makeRoom(
 
   const cutoff = Date.now() - ABANDONED_PRESIGN_MS
   const owned = await listOwned(env, ip, callerOwnerTag, false)
-  const candidates = owned.filter((item) => item.byToken && (item.finalized || item.uploadedAt < cutoff))
+  const candidates = owned.filter((item) => item.byToken && !keep.includes(item.id) && (item.finalized || item.uploadedAt < cutoff))
   const plan = planRoom(candidates, need)
   const planned = plan.evict.map(roomItem)
   if (!plan.fits || dryRun) {

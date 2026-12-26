@@ -325,6 +325,21 @@ test('CLI names every deleted upload, whatever is in its name', async (t) => {
   assert.equal((await start('make-room', '5')).stderr, 'docshare: deleted: clip [1080p].mp4, a \\"b\\" \\\\].txt, last.txt\n')
 })
 
+test('CLI --make-room asks to keep what the same command has uploaded', async (t) => {
+  const asked = []
+  const { dir, file, start } = await setup(t, ({ url, body, send, seen }) => {
+    if (url !== '/api/doc/multipart') return false
+    asked.push(JSON.parse(body))
+    if (seen.begun < 3) return false
+    send({ error: 'storage_full', hint: 'full' }, 507)
+    return true
+  })
+  const files = [file, join(dir, 'b.txt'), join(dir, 'c.txt')]
+  for (const f of files) await writeFile(f, f)
+  await assert.rejects(start('--make-room', ...files), (e) => e.code === 3 && /storage_full/.test(e.stderr) && !/rerun with --make-room/.test(e.stderr))
+  assert.deepEqual(asked.map((b) => b.keep), [[], ['example1'], ['example1', 'example2']])
+})
+
 test('CLI sends a still and the picture size with a video', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

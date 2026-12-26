@@ -88,6 +88,24 @@ describe('make room', () => {
     expect((await mine()).map((i) => i.filename)).toEqual(['4.txt', '3.txt', '2.txt'])
   })
 
+  it('leaves the uploads named in keep alone and refuses when only those would help', async () => {
+    const ids: string[] = []
+    for (const n of [1, 2, 3]) ids.push((await (await upload(`${n}.txt`, 10, { token: TOKEN })).json() as { id: string }).id)
+    const begin = (keep: unknown) => call('/api/doc/multipart', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-owner-token': TOKEN },
+      body: JSON.stringify({ filename: '4.txt', size: 10, makeRoom: true, keep }),
+    })
+    const refused = await begin(ids)
+    expect(refused.status).toBe(429)
+    expect(await refused.json()).toMatchObject({ error: 'daily_count' })
+    expect(await mine()).toHaveLength(3)
+
+    const started = await begin([ids[0]])
+    expect(started.status).toBe(200)
+    expect((await started.json() as { evicted: Array<{ filename: string }> }).evicted.map((e) => e.filename)).toEqual(['2.txt'])
+    expect((await mine()).map((i) => i.filename)).toEqual(['3.txt', '1.txt'])
+  })
+
   it('previews without deleting on dryRun', async () => {
     for (const n of [1, 2, 3]) await upload(`${n}.txt`, 10, { token: TOKEN })
     const res = await call('/api/make-room', {
