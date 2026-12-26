@@ -5,12 +5,14 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"; cd "$root"
 status="$(git status --porcelain)"
 [ -z "$status" ] || { echo "uncommitted changes: commit them first" >&2; exit 1; }
+# At home the Air answers as `mac`, on the road as `macts` (its Tailscale address).
+air=mac; ssh -o ConnectTimeout=5 "$air" true 2>/dev/null || air=macts
 tmp="$(mktemp -d /tmp/docshare-deploy.XXXXXX)"
 far=''
 cleanup() {
   cd "$root"
   rm -rf "$tmp"
-  if [[ $far =~ ^/tmp/docshare-deploy\.[a-zA-Z0-9]+$ ]]; then ssh mac "rm -rf $far"; fi
+  if [[ $far =~ ^/tmp/docshare-deploy\.[a-zA-Z0-9]+$ ]]; then ssh "$air" "rm -rf $far"; fi
 }
 trap cleanup EXIT
 # Build from the commit in a fresh directory. A concurrent dev build can rewrite
@@ -29,11 +31,11 @@ mv dist "$out/"
 awk '/^\[build\]/{skip=1;next} skip&&/^$/{skip=0} skip{next}
      /^main = /{print "main = \"index.js\"\nno_bundle = true\nfind_additional_modules = true\nbase_dir = \".\"";next}
      {print}' wrangler.toml > "$out/wrangler.toml"
-far="$(ssh mac 'mktemp -d /tmp/docshare-deploy.XXXXXX')"
+far="$(ssh "$air" 'mktemp -d /tmp/docshare-deploy.XXXXXX')"
 [[ $far =~ ^/tmp/docshare-deploy\.[a-zA-Z0-9]+$ ]]
-rsync -a "$out/" "mac:$far/"
+rsync -a "$out/" "$air:$far/"
 {
   printf 'cd %q && npx --yes wrangler deploy' "$far"
   if (( $# )); then printf ' %q' "$@"; fi
   printf '\n'
-} | ssh mac 'zsh -l -s' 2>&1 | tail -3
+} | ssh "$air" 'zsh -l -s' 2>&1 | tail -3
