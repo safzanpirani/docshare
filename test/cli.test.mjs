@@ -1,6 +1,6 @@
 // Run with node --test test/cli.test.mjs. Only loopback and a fresh owner account.
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
@@ -386,6 +386,47 @@ test('CLI lets one of several simultaneous commands take over from a dead one', 
   assert.deepEqual([seen.begun, seen.sent], [1, 2])
   assert.deepEqual(await readdir(join(unfinished, '..')), ['unfinished'])
   assert.deepEqual(await readdir(unfinished), [])
+})
+
+test('CLI takes over from a dead command that had the same process id and arguments', async (t) => {
+  let hold = true, arrived
+  const sending = new Promise((resolve) => { arrived = resolve })
+  const { dir, file, url, start, env } = await setup(t, ({ url }) => {
+    if (!hold || !url.startsWith('/api/doc/part/')) return false
+    arrived()
+    return true
+  })
+  const killed = start(file)
+  await sending
+  // The same moment on another clock. Linux has it in ticks, but there stat names the file by local time.
+  if (process.platform === 'darwin') env.TZ = 'America/New_York'
+  await assert.rejects(start(file), /already sending this file/)
+  killed.child.kill('SIGKILL')
+  await once(killed.child, 'exit')
+  await new Promise((resolve) => setTimeout(resolve, 1100)) // ps knows whole seconds
+  hold = false
+  // As in a container, where every command gets the same id.
+  const again = 'for l in "$0"/*.lock; do old=$(cat "$l"); echo "$$ ${old#* }" >"$l"; done; exec bash skills/docshare/upload.sh "$1"'
+  const { stdout } = await promisify(execFile)('bash', ['-c', again, join(dir, '.local/state/docshare/unfinished'), file], { env, timeout: 60000 })
+  assert.equal(stdout, `${url}/d/example1/a.txt\n`)
+})
+
+test('CLI takes over from a killed command that its parent still lists', async (t) => {
+  let hold = true, arrived
+  const sending = new Promise((resolve) => { arrived = resolve })
+  const { file, url, start, env } = await setup(t, ({ url }) => {
+    if (!hold || !url.startsWith('/api/doc/part/')) return false
+    arrived()
+    return true
+  })
+  // sleep never collects it, like the first program of many containers.
+  const parent = spawn('bash', ['-c', 'bash skills/docshare/upload.sh "$0" >/dev/null 2>&1 & echo $!; exec sleep 60', file], { env })
+  t.after(() => parent.kill())
+  const [pid] = await once(parent.stdout, 'data')
+  await sending
+  process.kill(Number(pid), 'SIGKILL')
+  hold = false
+  assert.equal((await start(file)).stdout, `${url}/d/example1/a.txt\n`)
 })
 
 test('CLI forgets uploads after a day, but not one that another command is still sending', async (t) => {

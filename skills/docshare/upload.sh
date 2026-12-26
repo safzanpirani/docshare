@@ -320,15 +320,30 @@ job_dir() { # job_dir <path> <name> <size>
 # some seconds after a Mac screenshot. So a new time only means: compare.
 change_time() { stat -Lc %z -- "$1" 2>/dev/null || stat -Lf %Fc "$1"; }
 
-# Nothing when the process is gone (or on a system that cannot tell).
-command_of() { # command_of <pid>
-  LC_ALL=C ps -ww -o command= -p "$1" 2>/dev/null || { tr '\0' ' ' <"/proc/$1/cmdline"; } 2>/dev/null || true
+# When a process started, and since which start of which machine that counts:
+# process ids are used again, in a container by the very same command. Nothing
+# when the process is gone (or on a system that cannot tell).
+start_of() { # start_of <pid>
+  local state start boot
+  if state=$(cat "/proc/$1/stat" 2>/dev/null); then
+    # ps works the time out anew on Linux, and may be a second off.
+    set -- ${state##*) }
+    state=$1 start=${20}
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || true
+  else
+    state=$(LC_ALL=C TZ=UTC0 ps -o stat= -o lstart= -p "$1" 2>/dev/null) || return 0
+    set -- $state
+    state=$1; shift
+    start=$*
+    boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid 2>/dev/null) || true
+  fi
+  # Z: it was killed, and its parent has not taken notice yet.
+  case "$state" in Z*) printf gone ;; *) printf '%s %s' "$boot" "$start" ;; esac
 }
 
 # One command at a time sends a file: a second one would mix up the parts. With
 # --together it is one at a time for the whole group, until its link is made:
-# the finished files wait there, and would end up behind two links. The lock
-# names the process, with its command line because ids are used again.
+# the finished files wait there, and would end up behind two links.
 lock_of() { # lock_of <job or lock>
   local job=${1%.lock}
   case "${job##*/}" in t*-*-*) job=${job%-*-*} ;; esac # t<group>-<file>, each two numbers
@@ -362,13 +377,13 @@ enter_guard() {
 leave_guard() { rmdir "$GUARD" 2>/dev/null || true; GUARD=""; }
 
 job_owner() { # job_owner <job or lock> — prints the process that is sending it, if any
-  local held pid line now
+  local held pid since now
   held=$(cat "$(lock_of "$1")" 2>/dev/null) && [ -n "$held" ] || return 1
   pid=${held%% *}
-  line=${held#* }
-  now=$(command_of "$pid")
-  # Without both command lines, a living id has to do.
-  if [ -n "$now" ] && [ -n "$line" ]; then [ "$now" = "$line" ] || return 1
+  since=${held#* }
+  now=$(start_of "$pid")
+  # Without both starts, a living id has to do.
+  if [ -n "$now" ] && [ -n "$since" ]; then [ "$now" = "$since" ] || return 1
   else kill -0 "$pid" 2>/dev/null || return 1; fi
   printf '%s' "$pid"
 }
@@ -392,7 +407,7 @@ lock_job() { # lock_job <name> — locks $job for this process, or stops
   fi
   forget_old_jobs
   JOB_LOCK=$(lock_of "$job")
-  ( umask 077; printf '%s %s\n' "$$" "$(command_of $$)" >"$JOB_LOCK" ) 2>/dev/null || die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
+  ( umask 077; printf '%s %s\n' "$$" "$(start_of $$)" >"$JOB_LOCK" ) 2>/dev/null || die "$1: cannot write to $UNFINISHED" "$EX_SERVER"
   leave_guard
 }
 
