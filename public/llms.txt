@@ -125,8 +125,10 @@ matter:
   an image or a doc.
 - [POST /api/delete](https://docs.safzan.dev/api/delete) — delete by `{id}`.
   The id is the capability: anyone holding it can delete the file. The id of a
-  `/c/` link deletes its files too (those uploaded with the same owner token)
-  and returns their number as `files`; an error lists what is `stillOnline`.
+  `/c/` link deletes its files too and returns their number as `files`. Files that
+  another living `/c/` link of the same owner shows, files of other owners, and the
+  files of an expired `/c/` link stay: `files_still_online` (409) lists them as
+  `stillOnline: [{id, filename, url, reason}]`.
 - DELETE /d/:id/:filename, DELETE /c/:id or DELETE /i/:id.webp — the same delete,
   addressed by the share URL.
 - POST /api/make-room — body `{bytes, dryRun?}`. Deletes your oldest uploads

@@ -47,8 +47,8 @@ if (more && mine()) {
     const { stillOnline, error } = await res?.json().catch(() => undefined) ?? {}
     if (!stillOnline) { toast('Could not delete the file'); return }
     more.open = false
-    const d = openDialog('peek', el('div', { class: 'top' }, el('span', {}, error === 'delete_incomplete' ? 'Still online. Delete again to finish.' : 'Still online, not uploaded by you'), button('Close', () => d.close())),
-      el('ul', { class: 'files' }, stillOnline.map((f) => el('li', {}, el('a', { href: f.url }, el('b', {}, f.filename))))))
+    const d = openDialog('peek', el('div', { class: 'top' }, el('span', {}, error === 'delete_incomplete' ? 'Still online. Delete again to finish.' : 'The link is gone. Still online:'), button('Close', () => d.close())),
+      el('ul', { class: 'files' }, stillOnline.map((f) => el('li', {}, el('a', { href: f.url }, el('b', {}, f.filename), el('span', {}, f.reason))))))
   } }, 'Delete')
   more.querySelector('.items').append(del)
 }

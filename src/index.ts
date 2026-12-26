@@ -963,6 +963,7 @@ type OwnedItem = RoomCandidate & {
   url: string
   finalized: boolean
   format?: ImageFormat
+  collection?: string[]
 }
 
 async function listOwned(
@@ -1024,6 +1025,7 @@ async function listOwned(
         uploadedAt,
         expiresAt: nonNegative(meta.expiresAt),
         url: meta.collection ? `${env.PUBLIC_ORIGIN}/c/${id}` : docUrl(env.PUBLIC_ORIGIN, id, filename),
+        collection: meta.collection,
         refundsDaily: finalized && chargedDocSize(meta, 0) > 0 && refundsCallerToday(callerIpTag, uploadedAt, meta.uploaderTag),
       })
     }
@@ -1283,30 +1285,51 @@ async function deleteUpload(
 // has their own links too. Not in deleteUpload, because making room may evict
 // the link of files that have to stay. The link itself goes last, so after a
 // failure the same call finds the files that are left.
+// A file that another living link of the owner shows stays, and so does every
+// file of a link that has expired: they were shared for longer than this link.
 async function deleteCollection(env: Bindings, id: string, meta: DocMeta, ip: string, callerOwnerTag: string | undefined) {
-  const gone: string[] = [], failed: string[] = [], others: string[] = []
+  const living = (expiresAt: number) => !expiresAt || expiresAt > Date.now()
+  const expired = !living(nonNegative(meta.expiresAt))
+  const byOwner = !!callerOwnerTag && callerOwnerTag === meta.ownerTag
+  const elsewhere = new Map<string, string>()
+  if (!expired && meta.ownerTag) {
+    for (const item of await listOwned(env, ip, meta.ownerTag, false)) {
+      if (item.id === id || !living(item.expiresAt)) continue
+      // The other link may show more files, so only its owner gets to see it.
+      for (const member of item.collection ?? []) elsewhere.set(member, byOwner ? `also in ${item.url}` : 'also in another link')
+    }
+  }
+  const gone: string[] = [], left: Array<[id: string, reason: string]> = []
+  let failed = false
   for (const member of meta.collection ?? []) {
+    const reason = expired ? 'this link had expired, the file has not' : elsewhere.get(member)
+    if (reason) {
+      if (await env.BUCKET.head(`meta/${member}.json`) || await findImage(env.BUCKET, member)) left.push([member, reason])
+      continue
+    }
     try {
       // Anyone may gather any file whose id they know, so only the owner's own go.
       const result = await deleteUpload(env, member, ip, callerOwnerTag, meta.ownerTag ?? '')
-      if (result?.kind === 'other_owner') others.push(member)
+      if (result?.kind === 'other_owner') left.push([member, 'not uploaded with the token of this link'])
       else if (result) gone.push(member)
     } catch (e) {
       console.error('delete_member_failed', (e as Error).message)
-      failed.push(member)
+      left.push([member, 'could not be deleted'])
+      failed = true
     }
   }
-  const stillOnline: Array<{ id: string; filename: string; url: string }> = []
-  if (failed.length || others.length) {
+  const stillOnline: Array<{ id: string; filename: string; url: string; reason: string }> = []
+  // An expired link tells nobody else where its files are.
+  if (left.length && (!expired || byOwner)) {
     const list = await env.BUCKET.get(`doc/${id}`)
     const { files } = list ? await list.json<{ files: Array<{ id: string; filename: string; url: string; expiresAt: number }> }>() : { files: [] }
-    for (const member of [...failed, ...others]) {
+    for (const [member, reason] of left) {
       const { filename, url, expiresAt } = files.find((f) => f.id === member) ?? { filename: member, url: `${env.PUBLIC_ORIGIN}/d/${member}`, expiresAt: 0 }
-      if (failed.includes(member) || !expiresAt || expiresAt > Date.now()) stillOnline.push({ id: member, filename, url })
+      if (living(expiresAt)) stillOnline.push({ id: member, filename, url, reason })
     }
   }
-  if (!failed.length) await deleteUpload(env, id, ip, callerOwnerTag)
-  return { files: gone.length, fileIds: gone, stillOnline, failed: failed.length > 0 }
+  if (!failed) await deleteUpload(env, id, ip, callerOwnerTag)
+  return { files: gone.length, fileIds: gone, stillOnline, failed }
 }
 
 async function deleteResponse(c: Context<{ Bindings: Bindings }>, id: string) {
@@ -1320,7 +1343,7 @@ async function deleteResponse(c: Context<{ Bindings: Bindings }>, id: string) {
       return c.json({ error: 'delete_incomplete', id, ...done, stillOnline, hint: 'Some files could not be deleted. Delete the same link again to finish.' }, 500)
     }
     if (stillOnline.length) {
-      return c.json({ error: 'files_still_online', id, ...done, stillOnline, hint: 'The link is gone, but these files were uploaded with another owner token or without one. Delete each by its own URL.' }, 409)
+      return c.json({ error: 'files_still_online', id, ...done, stillOnline, hint: 'The link is gone, but these files are still online. Delete each by its own URL.' }, 409)
     }
     return c.json({ deleted: true, id, kind: 'doc', ...done })
   }

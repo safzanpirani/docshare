@@ -52,7 +52,9 @@ usage: docshare [options] <file|dir|->...    upload files, print one URL and
        docshare ls [--json]                  list your uploads
        docshare rm <address|url|id>... | rm --all
                                              delete uploads; a --together link
-                                             goes with its files
+                                             goes with its files, except those
+                                             that another such link shows; an
+                                             expired one goes alone
        docshare usage [--json]               daily quota + service storage
        docshare make-room [bytes] [--dry-run]
                                              delete your oldest uploads until
@@ -995,15 +997,17 @@ cmd_rm() {
   if [ "$all" = 1 ]; then
     # Only uploads made with this owner token. With an admin key /api/mine
     # lists everyone's uploads too; those need an explicit `rm <id>`.
-    local skipped=0
+    # Links to several files go last: such a link keeps files another one shows.
+    local skipped=0 groups=()
     api GET /api/mine
     ok || fail_response "rm --all"
     while IFS= read -r item; do
       [ -n "$item" ] || continue
-      if [ "$(json_field "$item" matchedBy)" = token ]; then refs+=("$(json_field "$item" id)")
-      else skipped=$((skipped + 1)); fi
+      if [ "$(json_field "$item" matchedBy)" != token ]; then skipped=$((skipped + 1)); continue; fi
+      case "$(json_field "$item" url)" in */c/*) groups+=("$(json_field "$item" id)") ;; *) refs+=("$(json_field "$item" id)") ;; esac
     done <<<"$(json_items "$BODY")"
     [ "$skipped" = 0 ] || echo "docshare: skipped $skipped upload(s) not made with your owner token; delete them by id if they are yours" >&2
+    refs+=(${groups[@]+"${groups[@]}"})
     [ ${#refs[@]} -gt 0 ] || { echo "docshare: no uploads to delete" >&2; return; }
   fi
   [ ${#refs[@]} -gt 0 ] || die "usage: docshare rm <url|id>... | --all" "$EX_USAGE"
@@ -1013,12 +1017,10 @@ cmd_rm() {
     files=$(json_field "$BODY" files)
     if ok; then
       case "$files" in ''|0) echo "deleted $id" ;; 1) echo "deleted $id and its file" ;; *) echo "deleted $id and its $files files" ;; esac
-    elif [ "$STATUS" = 404 ]; then
-      # With --all it went just now, together with the link that showed it.
-      [ "$all" = 1 ] || echo "docshare: $id: already gone" >&2
+    elif [ "$STATUS" = 404 ]; then echo "docshare: $id: already gone" >&2
     else
       failed=1
-      online=$(printf '%s' "$BODY" | grep -oE '"stillOnline":\[.*' | grep -oE '"url":"[^"]*"' | sed -e 's/^"url":"/  /' -e 's/"$//') || true
+      online=$(printf '%s' "$BODY" | grep -oE '"stillOnline":\[.*' | grep -oE '"url":"[^"]*","reason":"[^"]*"' | sed -E 's/^"url":"(.*)","reason":"(.*)"$/  \1 (\2)/') || true
       if [ -n "$online" ]; then
         printf 'docshare: %s: %s deleted, but still online:\n%s\ndocshare: hint: %s\n' "$id" "$files" "$online" "$(json_field "$BODY" hint)" >&2
       else

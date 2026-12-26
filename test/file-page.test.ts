@@ -74,7 +74,7 @@ it('deletes all files of a link for everyone, or names those that are still onli
   vi.stubGlobal('location', at)
   vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'docshare.recent' ? '[{"id":"a"}]' : null })
   const answers = [
-    Response.json({ error: 'delete_incomplete', files: 1, fileIds: ['x'], stillOnline: [{ id: 'y', filename: 'y.txt', url: '/d/y/y.txt' }] }, { status: 500 }),
+    Response.json({ error: 'delete_incomplete', files: 1, fileIds: ['x'], stillOnline: [{ id: 'y', filename: 'y.txt', url: '/d/y/y.txt', reason: 'could not be deleted' }] }, { status: 500 }),
     Response.json({ deleted: true, files: 1, fileIds: ['y'] }),
   ]
   vi.stubGlobal('fetch', vi.fn(async () => answers.shift()))
@@ -85,7 +85,7 @@ it('deletes all files of a link for everyone, or names those that are still onli
   press()
   expect(button.textContent).toBe('Delete all 2 files for everyone?')
   press()
-  await vi.waitFor(() => expect(body.all().find((n) => n.tag === 'dialog')?.textContent).toBe('Still online. Delete again to finish.Closey.txt'))
+  await vi.waitFor(() => expect(body.all().find((n) => n.tag === 'dialog')?.textContent).toBe('Still online. Delete again to finish.Closey.txtcould not be deleted'))
   expect(at.href).toBe('/c/group')
   press()
   await vi.waitFor(() => expect(at.href).toBe('/'))

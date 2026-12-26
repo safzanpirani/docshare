@@ -734,24 +734,28 @@ for (const [tool, options] of TOOLS) test(`${tool} rm says what went with a link
   const link = 'grouplink1'
   let answer
   const { url, start } = await setup(t, ({ url, body, send }) => {
-    if (url === '/api/mine') return send({ items: [link, 'member001'].map((id) => ({ kind: 'doc', id, matchedBy: 'token' })) }) ?? true
+    if (url === '/api/mine') return send({ items: [['/c/', link], ['/d/', 'member001']].map(([path, id]) => ({ kind: 'doc', id, url: `https://x${path}${id}`, matchedBy: 'token' })) }) ?? true
     if (url !== '/api/delete') return false
     if (JSON.parse(body).id === link) send(...answer)
-    else send({ error: 'not_found' }, 404)
+    else send({ deleted: true, id: 'member001', kind: 'doc' })
     return true
   }, tool)
   answer = [{ deleted: true, id: link, kind: 'doc', files: 2, fileIds: ['member001', 'member002'] }]
   assert.equal((await start('rm', `${url}/c/${link}`)).stdout, `deleted ${link} and its 2 files\n`)
+  // The link last, or it would keep files for another link that goes too.
+  answer = [{ deleted: true, id: link, kind: 'doc', files: 0, fileIds: [] }]
   const all = await start('rm', tool === 'upload.sh' ? '--all' : '-All')
-  assert.deepEqual([all.stdout, all.stderr], [`deleted ${link} and its 2 files\n`, ''])
+  assert.deepEqual([all.stdout, all.stderr], [`deleted member001\ndeleted ${link}\n`, ''])
   answer = [{ deleted: true, id: link, kind: 'doc' }] // one file, or an older server
   assert.equal((await start('rm', link)).stdout, `deleted ${link}\n`)
 
-  const stillOnline = ['a "b" ].txt', 'c.txt'].map((filename, i) => ({ id: `member00${i}`, filename, url: `${url}/d/member00${i}/${encodeURIComponent(filename)}` }))
+  const stillOnline = ['a "b" ].txt', 'c.txt'].map((filename, i) => ({
+    id: `member00${i}`, filename, url: `${url}/d/member00${i}/${encodeURIComponent(filename)}`, reason: i ? 'also in https://x/c/other' : 'could not be deleted',
+  }))
   answer = [{ error: 'delete_incomplete', id: link, files: 3, fileIds: ['x', 'y', 'z'], stillOnline, hint: 'Delete the same link again to finish.' }, 500]
   await assert.rejects(start('rm', link), {
     code: 2, stdout: '',
-    stderr: `docshare: ${link}: 3 deleted, but still online:\n  ${stillOnline[0].url}\n  ${stillOnline[1].url}\ndocshare: hint: Delete the same link again to finish.\n`,
+    stderr: `docshare: ${link}: 3 deleted, but still online:\n  ${stillOnline[0].url} (could not be deleted)\n  ${stillOnline[1].url} (also in https://x/c/other)\ndocshare: hint: Delete the same link again to finish.\n`,
   })
 })
 

@@ -94,8 +94,8 @@ it('deletes the files with their link, and names those that are still online', a
     expect(text('confirm-msg')).toContain('This link and its 2 files will be removed')
     get('confirm-ok').dispatchEvent(new Event('click'))
   }
-  await remove(500, { error: 'delete_incomplete', files: 1, fileIds: ['a'], stillOnline: [{ id: 'b', filename: 'b.bin', url: '/d/b/b.bin' }] })
-  await vi.waitFor(() => expect(text('drop-status')).toBe('still online: b.bin · delete the link again'))
+  await remove(500, { error: 'delete_incomplete', files: 1, fileIds: ['a'], stillOnline: [{ id: 'b', filename: 'b.bin', url: '/d/b/b.bin', reason: 'could not be deleted' }] })
+  await vi.waitFor(() => expect(text('drop-status')).toBe('still online: b.bin (could not be deleted) · delete the link again'))
   expect(ids()).toEqual(['group', 'b', 'other'])
   await remove(200, { deleted: true, files: 1, fileIds: ['b'] })
   await vi.waitFor(() => expect(text('toast')).toBe('deleted the link and 1 file'))

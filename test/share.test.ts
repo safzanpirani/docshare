@@ -499,16 +499,60 @@ describe('one link for several files', () => {
       const before = await state()
       const a = await put('a.log', 'xx'), b = await put('b.log', 'y'), c = await picture()
       const link = await group([a.id, b.id, c])
-      const second = await group([a.id, other.id])
       const res = await remove(link)
       expect([res.status, await res.json()]).toEqual([200, { deleted: true, id: link.id, kind: 'doc', files: 3, fileIds: [a.id, b.id, c] }])
       for (const url of [link.url, a.url, b.url]) expect((await call(url, { headers: CURL })).status).toBe(410)
       expect((await remove(link)).status).toBe(404)
-      // The other link to one of the files goes on working for the rest, and can go too.
-      expect((await call(second.url, { headers: CURL })).status).toBe(200)
-      await json('/api/delete', { id: second.id })
-      expect((await state()).keys).toEqual(before.keys.filter((key) => !key.includes(other.id)))
+      expect((await call(other.url, { headers: CURL })).status).toBe(200)
+      expect((await state()).keys).toEqual(before.keys)
+      await json('/api/delete', { id: other.id })
       expect((await state()).usage).toMatchObject({ daily: { count: 0, bytes: 0 }, storage: { used: 0 } })
+    })
+
+    it.each([
+      ['the owner', TOKEN, (url: string) => `also in ${url}`],
+      ['someone who only has the link', 'someone-else-bbbbbbbbbbbb', () => 'also in another link'],
+    ])('leaves a file online that another link of the owner shows, and tells %s', async (_, token, reason) => {
+      const a = await put('a.log', 'x'), b = await put('b.log', 'y'), c = await put('c.log', 'z')
+      const link = await group([a.id, b.id]), second = await group([a.id, c.id])
+      // The same file in a link of somebody else is no reason to keep it.
+      await group([b.id, c.id], { 'x-owner-token': 'someone-else-bbbbbbbbbbbb' })
+      const res = await json('/api/delete', { id: link.id }, { 'x-owner-token': token })
+      expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({
+        error: 'files_still_online', files: 1, fileIds: [b.id], stillOnline: [{ id: a.id, filename: 'a.log', url: a.url, reason: reason(second.url) }],
+      })])
+      expect((await call(link.url, { headers: CURL })).status).toBe(410)
+      expect((await call(a.url, { headers: CURL })).status).toBe(200)
+      // Now it is in no other link.
+      expect(await (await json('/api/delete', { id: second.id })).json()).toMatchObject({ deleted: true, files: 2 })
+      expect((await call(a.url, { headers: CURL })).status).toBe(410)
+    })
+
+    it('takes a file along that only an expired link shows as well', async () => {
+      const old = await put('old.log', 'x')
+      vi.setSystemTime(Date.now() + 20 * HOUR)
+      const a = await put('a.log', 'x'), b = await put('b.log', 'y')
+      await group([old.id, a.id])
+      const link = await group([a.id, b.id])
+      vi.setSystemTime(Date.now() + 5 * HOUR)
+      expect(await (await json('/api/delete', { id: link.id })).json()).toMatchObject({ deleted: true, files: 2 })
+    })
+
+    it('deletes only itself once it has expired', async () => {
+      const old = await put('old.log', 'x')
+      vi.setSystemTime(Date.now() + 20 * HOUR)
+      const fresh = await put('fresh.log', 'y')
+      const mine = await group([old.id, fresh.id]), again = await group([old.id, fresh.id])
+      vi.setSystemTime(Date.now() + 5 * HOUR)
+      const res = await json('/api/delete', { id: mine.id })
+      expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({
+        files: 0, stillOnline: [{ id: fresh.id, filename: 'fresh.log', url: fresh.url, reason: 'this link had expired, the file has not' }],
+      })])
+      // An expired link must not lead anybody else to the file.
+      const other = await call(again.url, { method: 'DELETE' })
+      expect([other.status, await other.json()]).toEqual([200, { deleted: true, id: again.id, kind: 'doc', files: 0, fileIds: [] }])
+      expect((await call(fresh.url, { headers: CURL })).status).toBe(200)
+      expect((await state()).keys.filter((key) => key.startsWith('meta/'))).toHaveLength(2)
     })
 
     it('leaves the files of others online and names them', async () => {
@@ -518,7 +562,7 @@ describe('one link for several files', () => {
       const link = await group([a.id, b.id])
       const answer = await json('/api/delete', { id: link.id })
       expect([answer.status, await answer.json()]).toEqual([409, expect.objectContaining({
-        error: 'files_still_online', files: 1, fileIds: [a.id], stillOnline: [{ id: b.id, filename: 'their b.log', url: b.url }],
+        error: 'files_still_online', files: 1, fileIds: [a.id], stillOnline: [{ id: b.id, filename: 'their b.log', url: b.url, reason: 'not uploaded with the token of this link' }],
       })])
       expect((await call(link.url, { headers: CURL })).status).toBe(410)
       expect((await call(a.url, { headers: CURL })).status).toBe(410)
@@ -536,7 +580,7 @@ describe('one link for several files', () => {
       })
       const first = await json('/api/delete', { id: link.id })
       expect([first.status, await first.json()]).toEqual([500, expect.objectContaining({
-        error: 'delete_incomplete', files: 2, stillOnline: [{ id: b.id, filename: 'b.log', url: b.url }],
+        error: 'delete_incomplete', files: 2, stillOnline: [{ id: b.id, filename: 'b.log', url: b.url, reason: 'could not be deleted' }],
       })])
       broken.mockRestore()
       expect(await (await json('/api/delete', { id: link.id })).json()).toMatchObject({ deleted: true, files: 1 })

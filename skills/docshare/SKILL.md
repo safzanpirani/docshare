@@ -28,7 +28,7 @@ docshare --make-room big.zip        # if a limit blocks it, delete your oldest u
 
 docshare ls                         # your uploads: id, size, time left, name, URL, address
 docshare open docshare://<id>       # URL, name, size, expiry, live/expired (read only); --browser opens it
-docshare rm <address-url-or-id>...  # delete specific uploads; a --together link goes with its files
+docshare rm <address-url-or-id>...  # delete specific uploads; a --together link goes with its files (see below)
 docshare rm --all                   # delete every upload made with your token
 docshare usage                      # today's quota and service storage
 docshare make-room 50000000 --dry-run   # what would be deleted to fit 50 MB
@@ -102,6 +102,12 @@ To get past a cap, delete your own older uploads:
 Deleting a file uploaded today from the same network refunds that day's quota.
 Make-room considers only uploads made with this machine's owner token. When
 those are not enough, it deletes nothing and says so (`cannot_make_room`).
+
+`rm` on a `--together` link deletes its files too. A file stays when another
+`--together` link that still works shows it, or when somebody else uploaded it;
+a link that has expired deletes only itself. `rm` then names each file that is
+still online with the reason and exits 2: delete those by their own URL if the
+user wants them gone.
 
 Deleting is irreversible. Before `--make-room`, `rm --all`, or `rm` on files
 you did not upload in this session, confirm with the user, unless they

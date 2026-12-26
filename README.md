@@ -225,7 +225,7 @@ talks to the real R2 S3 endpoint and needs the bucket, token and CORS.
 | `GET /d/:id/:filename` | the page for a browser tab, the bytes (with ranges) for everything else; `?raw=1` and `?dl=1` are always the bytes |
 | `GET /api/info/:id` | metadata for an image or doc |
 | `GET /api/mine` | uploads the caller can claim — see Ownership below |
-| `POST /api/delete` | body `{ id }` — deletes; the id is the capability. The id of a `/c/` link deletes its files too, as far as the same owner token uploaded them; an error lists what is `stillOnline` |
+| `POST /api/delete` | body `{ id }` — deletes; the id is the capability. The id of a `/c/` link deletes its files too, except those that another living `/c/` link of the same owner shows and those of other owners; once expired, it deletes only the link. What stays is an error (409) that lists `stillOnline`, each with a `reason` |
 | `DELETE /d/:id/:filename`, `DELETE /c/:id`, `DELETE /i/:id.{webp,png}` | same delete, addressed by the share URL |
 | `POST /api/make-room` | body `{ bytes, dryRun? }` — deletes the caller's oldest uploads until `bytes` fits |
 | `GET /api/usage` | caller's daily quota + the shared storage cap |

@@ -203,10 +203,10 @@ async function deleteItem(item, btn) {
     })
     const data = await res.json().catch(() => ({}))
     if (data.stillOnline) {
-      const others = data.error === 'files_still_online' // the link itself is gone
-      removeRecent(...data.fileIds, ...(others ? [item.id] : []))
+      const linkGone = data.error === 'files_still_online'
+      removeRecent(...data.fileIds, ...(linkGone ? [item.id] : []))
       refreshUsage()
-      setStatus(`still online: ${data.stillOnline.map((f) => f.filename).join(', ')} · ${others ? 'not uploaded by you' : 'delete the link again'}`, true)
+      setStatus(`still online: ${data.stillOnline.map((f) => `${f.filename} (${f.reason})`).join(', ')}${linkGone ? '' : ' · delete the link again'}`, true)
       return
     }
     if (!res.ok && res.status !== 404) throw new Error(data.error || `http ${res.status}`)

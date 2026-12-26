@@ -399,7 +399,9 @@ function Invoke-Rm($Refs) {
     # Only uploads made with this owner token. With an admin key /api/mine
     # lists everyone's uploads too; those need an explicit `rm <id>`.
     $items = @($r.Body.items | Where-Object { $null -ne $_ })
-    $ids = @($items | Where-Object { $_.matchedBy -eq 'token' } | ForEach-Object { $_.id })
+    $mine = @($items | Where-Object { $_.matchedBy -eq 'token' })
+    # Links to several files go last: such a link keeps files another one shows.
+    $ids = @(@($mine | Where-Object { $_.url -notmatch '/c/' }) + @($mine | Where-Object { $_.url -match '/c/' }) | ForEach-Object { $_.id })
     $skipped = $items.Count - $ids.Count
     if ($skipped -gt 0) { [Console]::Error.WriteLine("docshare: skipped $skipped upload(s) not made with your owner token; delete them by id if they are yours") }
     if ($ids.Count -eq 0) { [Console]::Error.WriteLine('docshare: no uploads to delete'); return }
@@ -415,13 +417,12 @@ function Invoke-Rm($Refs) {
       elseif ($r.Body.files -eq 1) { "deleted $id and its file" }
       else { "deleted $id" }
     } elseif ($r.Status -eq 404) {
-      # With -All it went just now, together with the link that showed it.
-      if (-not $All) { [Console]::Error.WriteLine("docshare: ${id}: already gone") }
+      [Console]::Error.WriteLine("docshare: ${id}: already gone")
     } else {
       $failed = $true
       if ($r.Body.stillOnline) {
         [Console]::Error.WriteLine("docshare: ${id}: $($r.Body.files) deleted, but still online:")
-        foreach ($f in $r.Body.stillOnline) { [Console]::Error.WriteLine("  $($f.url)") }
+        foreach ($f in $r.Body.stillOnline) { [Console]::Error.WriteLine("  $($f.url) ($($f.reason))") }
         [Console]::Error.WriteLine("docshare: hint: $($r.Body.hint)")
       } else { [Console]::Error.WriteLine("docshare: ${id}: delete failed (HTTP $($r.Status)) $($r.Body.error)") }
     }
