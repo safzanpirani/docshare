@@ -1,5 +1,5 @@
 // The upload page: paste, drop or pick; what went up is listed below with its link.
-import { ApiError, api, forget, sendFile } from './up/send.js'
+import { ApiError, api, sendFile } from './up/send.js'
 
 const MAX_DOC_BYTES = 400 * 1024 * 1024
 const MAX_DOC_BYTES_ADMIN = 5_000_000_000 // 5 GB per file once unlocked
@@ -834,9 +834,6 @@ async function uploadDoc(file, prefix) {
   try {
     const done = await sendFile(file, { headers: adminHeaders(), begin, facts, signal: stop.signal, onProgress: meter.bytes, onState: meter.state })
     return { kind: 'doc', id: done.id, url: done.url, filename: done.filename, contentType: file.type || 'application/octet-stream', uploadedAt: done.uploadedAt, expiresAt: done.expiresAt, size: done.size || file.size }
-  } catch (e) {
-    if (e.name === 'AbortError') forget(file)
-    throw e
   } finally {
     showProgress()
   }

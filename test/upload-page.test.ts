@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 // Exercise the page's event handlers without a browser. The upload engine has
 // its own tests; here one file fails admission and another is cancelled.
-const send = vi.hoisted(() => ({ sendFile: vi.fn(), api: vi.fn(), forget: vi.fn(), ApiError: Error }))
+const send = vi.hoisted(() => ({ sendFile: vi.fn(), api: vi.fn(), ApiError: Error }))
 vi.mock('../client/up/send.js', () => send)
 const images = vi.hoisted(() => ({ encodeImage: vi.fn() }))
 vi.mock('../client/up/images.js', () => images)

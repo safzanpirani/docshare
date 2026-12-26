@@ -20,7 +20,16 @@ const online = (signal) => navigator.onLine === false ? new Promise((done, fail)
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE) || '{}') } catch { return {} } }
 const save = (all) => { try { localStorage.setItem(STORE, JSON.stringify(all)) } catch { /* resuming is a convenience */ } }
 const keyOf = (file) => `${file.name}|${file.size}|${file.lastModified}`
-export function forget(file) { const all = load(); delete all[keyOf(file)]; save(all) }
+function forget(file) { const all = load(); delete all[keyOf(file)]; save(all) }
+
+// Another tab may be sending different bytes under the same key (two folders
+// zipped with equal names, sizes and dates), and one upload fed by both would
+// give them one link. So only the tab holding this lock uses what is
+// remembered; any other, or a browser without locks, uploads on its own.
+const claim = (file) => new Promise((done) => {
+  const held = navigator.locks?.request(`${STORE}|${keyOf(file)}`, { ifAvailable: true }, (lock) => lock && new Promise(done))
+  held ? held.then(() => done(), () => done()) : done()
+})
 
 export class ApiError extends Error {
   constructor(status, body) { super(body.error || `http ${status}`); this.status = status; this.body = body; this.code = body.error }
@@ -66,9 +75,22 @@ async function fingerprint(blob) {
 }
 
 // begin() asks the server for an upload and may wait or ask the person first.
-export async function sendFile(file, { headers, begin, facts, signal, onProgress, onState }) {
-  let all = load()
-  let job = all[keyOf(file)]
+export async function sendFile(file, options) {
+  const release = await claim(file)
+  try {
+    return await send(file, options, !!release)
+  } catch (e) {
+    if (release && e.name === 'AbortError') forget(file)
+    throw e
+  } finally {
+    release?.()
+  }
+}
+
+async function send(file, options, mine) {
+  const { headers, begin, facts, signal, onProgress, onState } = options
+  const remember = () => { if (mine) { const all = load(); all[keyOf(file)] = job; save(all) } }
+  let job = mine ? load()[keyOf(file)] : undefined
   if (job && (!job.hashes || Date.now() - job.at > 20 * 3600 * 1000)) job = undefined
   signal.throwIfAborted()
   if (job) {
@@ -86,7 +108,7 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
     const { id, uploadId, partSize, parts, downloadUrl, filename } = await begin()
     signal.throwIfAborted()
     job = { id, uploadId, partSize, parts, url: downloadUrl, filename, etags: {}, hashes: {}, at: Date.now() }
-    all = load(); all[keyOf(file)] = job; save(all)
+    remember()
   }
   const sent = {}
   const size = (n) => Math.min(job.partSize, file.size - (n - 1) * job.partSize)
@@ -111,7 +133,7 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
           job.hashes[n] = hash
           job.etags[n] = etag
           sent[n] = size(n)
-          all = load(); all[keyOf(file)] = job; save(all)
+          remember()
           break
         } catch (e) {
           sent[n] = 0
@@ -137,7 +159,7 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
     for (let attempt = 1; ; attempt++) {
       try {
         const done = await api('/api/doc/finalize', headers, body)
-        forget(file)
+        if (mine) forget(file)
         return { ...done, url: job.url, filename: job.filename }
       } catch (e) {
         // 507 is a refusal, not a fault: the server has deleted the parts.
@@ -147,10 +169,10 @@ export async function sendFile(file, { headers, begin, facts, signal, onProgress
     }
   } catch (e) {
     // The server no longer knows this upload: start over once.
-    if (resumed && [400, 404, 410].includes(e.status)) { forget(file); return sendFile(file, { headers, begin, facts, signal, onProgress, onState }) }
-    if (e.status && (e.status < 500 || e.status === 507)) forget(file)
+    if (resumed && [400, 404, 410].includes(e.status)) { forget(file); return send(file, options, mine) }
+    if (mine && e.status && (e.status < 500 || e.status === 507)) forget(file)
     // Read back, because a browser may refuse to remember anything.
-    e.kept = Object.keys(load()[keyOf(file)]?.hashes || {}).length > 0
+    e.kept = mine && Object.keys(load()[keyOf(file)]?.hashes || {}).length > 0
     throw e
   }
 }

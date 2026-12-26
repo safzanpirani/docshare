@@ -1,5 +1,5 @@
 // The parts of the page script that only compute: parsers and formatters.
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fmtBytes, kindLabel, kindOf, timeLeft } from '../src/kind'
 // @ts-expect-error plain JavaScript, bundled by scripts/build.mjs
 import { ansiLines, stripAnsi } from '../client/view/ansi.js'
@@ -21,6 +21,17 @@ import { Lines } from '../client/view/lines.js'
 import { extract } from '../client/view/zip.js'
 
 vi.mock('../client/view/media.js', () => ({ download: vi.fn() }))
+
+// The browser's locks, as far as the upload uses them.
+beforeEach(() => {
+  const held = new Set<string>()
+  vi.stubGlobal('navigator', { locks: { async request(name: string, _options: unknown, use: (lock: object | null) => unknown) {
+    if (held.has(name)) return use(null)
+    held.add(name)
+    try { return await use({}) } finally { held.delete(name) }
+  } } })
+})
+afterEach(() => { vi.unstubAllGlobals() })
 
 it('restarts rather than combining parts when the selected file changed under the same name and timestamp', async () => {
   const file = new File(['new'], 'clip.mp4', { lastModified: 1 })
@@ -69,6 +80,35 @@ it('says that parts are kept only when a next attempt will find them', async () 
     remembers = false
     await expect(send()).rejects.toMatchObject({ message: 'network', kept: false })
   } finally { vi.unstubAllGlobals() }
+})
+
+it('gives two tabs their own uploads when different files look the same', async () => {
+  let saved = '{}'
+  vi.stubGlobal('localStorage', { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value } })
+  const parts: Array<{ url: string; blob: Blob; arrive: () => void }> = []
+  vi.stubGlobal('XMLHttpRequest', class {
+    upload = {}; url = ''; status = 200; responseText = '{"etag":"x"}'
+    onload() {} setRequestHeader() {} abort() {}
+    open(_method: string, url: string) { this.url = url }
+    send(blob: Blob) { parts.push({ url: this.url, blob, arrive: () => this.onload() }) }
+  })
+  vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => Response.json({ id: JSON.parse(init.body).id }))
+  const tab = (text: string, id: string) => sendFile(new File([text], 'trip.zip', { lastModified: 1 }), {
+    begin: async () => ({ id, uploadId: id, partSize: 3, parts: 1, downloadUrl: `/d/${id}` }),
+    signal: new AbortController().signal, onProgress: () => {}, onState: () => {},
+  })
+  const first = tab('sun', 'a')
+  await vi.waitFor(() => expect(parts).toHaveLength(1))
+  const second = tab('sea', 'b')
+  await vi.waitFor(() => expect(parts).toHaveLength(2))
+  expect(await Promise.all(parts.map(async (p) => [p.url, await p.blob.text()]))).toEqual([['/api/doc/part/a/1', 'sun'], ['/api/doc/part/b/1', 'sea']])
+  // The second tab is done first and leaves what the first one remembers alone.
+  parts[1].arrive()
+  expect(await second).toMatchObject({ id: 'b', url: '/d/b' })
+  expect(JSON.parse(saved)['trip.zip|3|1'].id).toBe('a')
+  parts[0].arrive()
+  expect(await first).toMatchObject({ id: 'a', url: '/d/a' })
+  expect(saved).toBe('{}')
 })
 
 it('zips an unchanged folder into the same file every time', async () => {
