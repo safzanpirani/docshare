@@ -1,8 +1,9 @@
 // Run with node --test test/cli.test.mjs. Only loopback and a fresh owner account.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -167,6 +168,44 @@ test('CLI lets one of several simultaneous commands send a file', async (t) => {
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
   assert.deepEqual([seen.begun, seen.sent], [1, 1])
   assert.deepEqual(await readdir(unfinished), [])
+})
+
+test('CLI continues a folder and piped input as long as the bytes are the same', async (t) => {
+  let broken = true
+  const { dir, url, seen, start } = await setup(t, ({ url, send }) => {
+    if (!broken || url !== '/api/doc/finalize') return false
+    send({ error: 'interrupted' }, 500)
+    return true
+  })
+  const folder = join(dir, 'data')
+  await mkdir(join(folder, 'sub'), { recursive: true })
+  await writeFile(join(folder, 'big.bin'), randomBytes(2_500_000))
+  await writeFile(join(folder, 'sub', 'empty'), '')
+  await symlink('big.bin', join(folder, 'link'))
+  const pipe = (text) => {
+    const run = start('-')
+    run.child.stdin.end(text)
+    return run
+  }
+  const changed = async () => { await writeFile(join(folder, 'sub', 'empty'), 'no longer'); return start(folder) }
+  for (const [run, runChanged] of [[() => start(folder), changed], [() => pipe('one'), () => pipe('two')]]) {
+    const { begun, sent } = seen
+    broken = true
+    await assert.rejects(run(), { code: 2 })
+    const parts = seen.sent - sent
+    await new Promise((resolve) => setTimeout(resolve, 1100)) // zips keep whole seconds
+    await assert.rejects(run(), (e) => /Continuing/.test(e.stderr))
+    assert.deepEqual([seen.begun, seen.sent], [begun + 1, sent + parts])
+    broken = false
+    assert.match((await run()).stdout, new RegExp(`^${url}/d/example${begun + 1}/`))
+    assert.deepEqual([seen.begun, seen.sent], [begun + 1, sent + parts])
+
+    broken = true
+    await assert.rejects(run(), { code: 2 })
+    broken = false
+    assert.doesNotMatch((await runChanged()).stderr, /Continuing/)
+    assert.equal(seen.begun, begun + 3)
+  }
 })
 
 test('CLI make-room says an upload fits only when it knows the size', async (t) => {

@@ -67,7 +67,8 @@ environment:
                         daily cap; default read from ~/.config/docshare/admin-key
                         if present)
 
-An upload that breaks off continues when you run the same command again.
+An upload that breaks off continues when you run the same command again, as
+long as the file, the folder or the piped input is still the same.
 
 addresses:
   docshare://<id> names one upload (<id> is 8-32 letters and digits). An
@@ -283,9 +284,14 @@ UNFINISHED="${XDG_STATE_HOME:-$HOME/.local/state}/docshare/unfinished"
 LANES=4
 PART_TRIES=6
 
-# The same file, unchanged, on the same server.
+# The same file (or folder, or piped input), unchanged, on the same server.
 job_dir() { # job_dir <path> <name> <size>
   local stamp
+  # The zip of a folder and the copy of piped input are new files every time.
+  if [ "$1" = "$TMPIN" ] || { [ -n "$TMPZIP" ] && [ "${1#"$TMPZIP"/}" != "$1" ]; }; then
+    printf '%s/%s' "$UNFINISHED" "$(printf '%s|%s|%s' "$ENDPOINT" "$2" "$(cksum <"$1")" | cksum | tr ' ' -)"
+    return
+  fi
   # Seconds alone miss a same-size rewrite. Follow symlinks and include file
   # identity and high-resolution change time even when mtime was preserved.
   stamp=$(stat -Lc '%d:%i:%s:%y:%z' -- "$1" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm:%Fc' "$1") || return 1
@@ -588,6 +594,9 @@ zip_dir() {
   [ -n "$(find "$dir" -type f ! -name .DS_Store -print -quit)" ] || die "$1: folder is empty" 65
   out=$(mktemp -d "$TMPZIP/z.XXXXXX")/$base.zip
   say "Zipping $base/"
+  # bsdtar notes when each file was last read, and its own first read changes
+  # that. Read them before, or the next run's zip is another file and starts over.
+  find "$dir" -type f -exec head -c 1 {} + >/dev/null 2>&1 || true
   # bsdtar first: macOS's zip leaves the UTF-8 flag off non-ASCII names, so
   # Windows and Python unpack them garbled.
   if command -v bsdtar >/dev/null; then
