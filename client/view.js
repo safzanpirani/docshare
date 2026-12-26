@@ -38,13 +38,17 @@ function mine() {
 if (more && mine()) {
   let armed = false
   const del = el('button', { type: 'button', class: 'danger', onclick: async () => {
-    if (!armed) { armed = true; del.textContent = 'Delete for everyone?'; return }
+    if (!armed) { armed = true; del.textContent = cfg.files ? `Delete all ${cfg.files.length} files for everyone?` : 'Delete for everyone?'; return }
     const headers = { 'content-type': 'application/json' }
     const token = localStorage.getItem('docshare.ownertoken')
     if (token) headers['x-owner-token'] = token
     const res = await fetch('/api/delete', { method: 'POST', headers, body: JSON.stringify({ id: cfg.id }) }).catch(() => undefined)
-    if (res?.ok || res?.status === 404) location.href = '/'
-    else toast('Could not delete the file')
+    if (res?.ok || res?.status === 404) { location.href = '/'; return }
+    const { stillOnline, error } = await res?.json().catch(() => undefined) ?? {}
+    if (!stillOnline) { toast('Could not delete the file'); return }
+    more.open = false
+    const d = openDialog('peek', el('div', { class: 'top' }, el('span', {}, error === 'delete_incomplete' ? 'Still online. Delete again to finish.' : 'Still online, not uploaded by you'), button('Close', () => d.close())),
+      el('ul', { class: 'files' }, stillOnline.map((f) => el('li', {}, el('a', { href: f.url }, el('b', {}, f.filename))))))
   } }, 'Delete')
   more.querySelector('.items').append(del)
 }

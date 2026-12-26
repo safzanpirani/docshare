@@ -1,6 +1,6 @@
 // Run with node --test test/cli.test.mjs. Only loopback and a fresh owner account.
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
@@ -59,7 +59,7 @@ test('CLI resumes only unchanged files, prints the finalized expiry, and falls b
 })
 
 // A small server and one file, for the tests that only differ in the answers.
-async function setup(t, answer) {
+async function setup(t, answer, tool = 'upload.sh') {
   const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'a.txt')
@@ -68,7 +68,7 @@ async function setup(t, answer) {
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
-    const send = (value, status = 200) => { res.writeHead(status); res.end(JSON.stringify(value)) }
+    const send = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
     if (req.url === '/api/doc/multipart') seen.begun++
     if (req.url.startsWith('/api/doc/part/')) seen.sent++
     if (await answer({ url: req.url, body, send, seen })) return
@@ -86,13 +86,18 @@ async function setup(t, answer) {
   t.after(() => { server.closeAllConnections(); server.close() })
   const url = `http://127.0.0.1:${server.address().port}`
   const env = { PATH: process.env.PATH, HOME: dir, DOCSHARE_ENDPOINT: url, DOCSHARE_OWNER_TOKEN: 'test-owner-token-only' }
+  const [shell, ...before] = command(tool)
   const start = (...args) => {
-    const done = promisify(execFile)('bash', ['skills/docshare/upload.sh', ...args], { env, timeout: 60000 })
+    const done = promisify(execFile)(shell, [...before, ...args], { env, timeout: 60000 })
     done.catch(() => undefined) // the test awaits it later
     return done
   }
   return { dir, file, url, seen, start, env }
 }
+
+// What the Windows script shares with upload.sh is tested where a PowerShell is at hand.
+const TOOLS = [['upload.sh', {}], ['upload.ps1', { skip: !!spawnSync('pwsh', ['-v']).error && 'no pwsh here' }]]
+const command = (tool) => tool === 'upload.sh' ? ['bash', `skills/docshare/${tool}`] : ['pwsh', '-NoProfile', '-File', `skills/docshare/${tool}`]
 
 test('CLI starts over when the server no longer knows a finished transfer', async (t) => {
   let lost = false
@@ -594,6 +599,31 @@ test('CLI names every deleted upload, whatever is in its name', async (t) => {
     return true
   })
   assert.equal((await start('make-room', '5')).stderr, 'docshare: deleted: clip [1080p].mp4, a \\"b\\" \\\\].txt, last.txt\n')
+})
+
+for (const [tool, options] of TOOLS) test(`${tool} rm says what went with a link to several files, and what is still online`, options, async (t) => {
+  const link = 'grouplink1'
+  let answer
+  const { url, start } = await setup(t, ({ url, body, send }) => {
+    if (url === '/api/mine') return send({ items: [link, 'member001'].map((id) => ({ kind: 'doc', id, matchedBy: 'token' })) }) ?? true
+    if (url !== '/api/delete') return false
+    if (JSON.parse(body).id === link) send(...answer)
+    else send({ error: 'not_found' }, 404)
+    return true
+  }, tool)
+  answer = [{ deleted: true, id: link, kind: 'doc', files: 2, fileIds: ['member001', 'member002'] }]
+  assert.equal((await start('rm', `${url}/c/${link}`)).stdout, `deleted ${link} and its 2 files\n`)
+  const all = await start('rm', tool === 'upload.sh' ? '--all' : '-All')
+  assert.deepEqual([all.stdout, all.stderr], [`deleted ${link} and its 2 files\n`, ''])
+  answer = [{ deleted: true, id: link, kind: 'doc' }] // one file, or an older server
+  assert.equal((await start('rm', link)).stdout, `deleted ${link}\n`)
+
+  const stillOnline = ['a "b" ].txt', 'c.txt'].map((filename, i) => ({ id: `member00${i}`, filename, url: `${url}/d/member00${i}/${encodeURIComponent(filename)}` }))
+  answer = [{ error: 'delete_incomplete', id: link, files: 3, fileIds: ['x', 'y', 'z'], stillOnline, hint: 'Delete the same link again to finish.' }, 500]
+  await assert.rejects(start('rm', link), {
+    code: 2, stdout: '',
+    stderr: `docshare: ${link}: 3 deleted, but still online:\n  ${stillOnline[0].url}\n  ${stillOnline[1].url}\ndocshare: hint: Delete the same link again to finish.\n`,
+  })
 })
 
 test('CLI --make-room asks to keep what the same command has uploaded', async (t) => {

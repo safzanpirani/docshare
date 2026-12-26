@@ -475,4 +475,83 @@ describe('one link for several files', () => {
     const res = await json('/api/collection', { ids: [a.id, 'abcdefgh12345678'] })
     expect([res.status, await res.json()]).toEqual([404, expect.objectContaining({ missing: ['abcdefgh12345678'] })])
   })
+
+  describe('taken down', () => {
+    const state = async () => ({
+      keys: [...bucket().store.keys()].sort(),
+      usage: await (await call('/api/usage')).json() as { daily: { count: number; bytes: number }; storage: { used: number } },
+    })
+    const group = async (ids: string[], headers: Record<string, string> = {}) =>
+      await (await json('/api/collection', { ids }, headers)).json() as { id: string; url: string }
+    async function picture() {
+      const res = await call('/api/upload', { method: 'POST', body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]) as BodyInit, headers: { 'content-type': 'image/png', 'x-owner-token': TOKEN } })
+      expect(res.status).toBe(200)
+      const { id } = await res.json() as { id: string }
+      await bucket().put(`img/${id}.ocr.json`, '{}')
+      return id
+    }
+
+    it.each([
+      ['by its id', (c: { id: string }) => json('/api/delete', { id: c.id })],
+      ['by its URL, from someone who only has the link', (c: { url: string }) => call(c.url, { method: 'DELETE' })],
+    ])('takes its files along %s', async (_, remove) => {
+      const other = await put('other.log', 'stays')
+      const before = await state()
+      const a = await put('a.log', 'xx'), b = await put('b.log', 'y'), c = await picture()
+      const link = await group([a.id, b.id, c])
+      const second = await group([a.id, other.id])
+      const res = await remove(link)
+      expect([res.status, await res.json()]).toEqual([200, { deleted: true, id: link.id, kind: 'doc', files: 3, fileIds: [a.id, b.id, c] }])
+      for (const url of [link.url, a.url, b.url]) expect((await call(url, { headers: CURL })).status).toBe(410)
+      expect((await remove(link)).status).toBe(404)
+      // The other link to one of the files goes on working for the rest, and can go too.
+      expect((await call(second.url, { headers: CURL })).status).toBe(200)
+      await json('/api/delete', { id: second.id })
+      expect((await state()).keys).toEqual(before.keys.filter((key) => !key.includes(other.id)))
+      expect((await state()).usage).toMatchObject({ daily: { count: 0, bytes: 0 }, storage: { used: 0 } })
+    })
+
+    it('leaves the files of others online and names them', async () => {
+      const a = await put('a.log', 'x')
+      const res = await call('/upload/their%20b.log', { method: 'PUT', body: 'y', headers: { 'content-length': '1', accept: 'application/json', 'x-owner-token': 'someone-else-bbbbbbbbbbbb' } })
+      const b = await res.json() as { id: string; url: string }
+      const link = await group([a.id, b.id])
+      const answer = await json('/api/delete', { id: link.id })
+      expect([answer.status, await answer.json()]).toEqual([409, expect.objectContaining({
+        error: 'files_still_online', files: 1, fileIds: [a.id], stillOnline: [{ id: b.id, filename: 'their b.log', url: b.url }],
+      })])
+      expect((await call(link.url, { headers: CURL })).status).toBe(410)
+      expect((await call(a.url, { headers: CURL })).status).toBe(410)
+      expect((await call(b.url, { headers: CURL })).status).toBe(200)
+    })
+
+    it('keeps the link when a file could not be deleted, and finishes the next time', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const a = await put('a.log', 'x'), b = await put('b.log', 'y'), c = await put('c.log', 'z')
+      const link = await group([a.id, b.id, c.id])
+      const real = bucket().delete.bind(bucket())
+      const broken = vi.spyOn(bucket(), 'delete').mockImplementation(async (key) => {
+        if (key === `meta/${b.id}.json`) throw new Error('storage is away')
+        return real(key)
+      })
+      const first = await json('/api/delete', { id: link.id })
+      expect([first.status, await first.json()]).toEqual([500, expect.objectContaining({
+        error: 'delete_incomplete', files: 2, stillOnline: [{ id: b.id, filename: 'b.log', url: b.url }],
+      })])
+      broken.mockRestore()
+      expect(await (await json('/api/delete', { id: link.id })).json()).toMatchObject({ deleted: true, files: 1 })
+      const { keys, usage } = await state()
+      expect([keys, usage.storage.used, usage.daily.count]).toEqual([[], 0, 0])
+    })
+
+    it('goes without its files when it only makes room for them', async () => {
+      const a = await put('a.log', 'x'), b = await put('b.log', 'y')
+      const link = await group([a.id, b.id])
+      env.MAX_TOTAL_BYTES = String((await state()).usage.storage.used)
+      const res = await json('/api/doc/multipart', { filename: 'c.log', size: 5, makeRoom: true, keep: [a.id, b.id] })
+      expect(res.status).toBe(200)
+      expect((await call(link.url, { headers: CURL })).status).toBe(410)
+      expect((await call(a.url, { headers: CURL })).status).toBe(200)
+    })
+  })
 })

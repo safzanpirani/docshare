@@ -73,6 +73,35 @@ it('retries only unfinished files and copies a group link in the original order'
   expect(get('cancel').hidden).toBe(true)
 })
 
+it('deletes the files with their link, and names those that are still online', async () => {
+  const expiresAt = Date.now() + 1e6
+  const item = (id: string, url: string) => ({ kind: 'doc', id, filename: '2 files', contentType: 'x', url, size: 1, uploadedAt: 1, expiresAt })
+  const recent = JSON.stringify([item('group', '/c/group'), item('a', '/d/a/a.bin'), item('b', '/d/b/b.bin'), item('other', '/d/other/o.bin')])
+  const { get, made } = await openPage({ 'docshare.recent': recent })
+  let saved = recent
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => key === 'docshare.recent' ? saved : null,
+    setItem: (key: string, value: string) => { if (key === 'docshare.recent') saved = value },
+  })
+  Object.assign(get('confirm'), { classList: { add() {}, remove() {}, contains: () => false }, querySelector: () => get('confirm-modal') })
+  for (const id of ['confirm-ok', 'confirm-cancel']) Object.assign(get(id), { focus() {} })
+  const text = (id: string) => (get(id) as unknown as { textContent: string }).textContent
+  const ids = () => JSON.parse(saved).map((x: { id: string }) => x.id)
+  const press = made.find((el) => el.innerHTML.includes('Delete'))! // of the first card
+  const remove = async (status: number, body: unknown) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status })))
+    press.dispatchEvent(new Event('click'))
+    expect(text('confirm-msg')).toContain('This link and its 2 files will be removed')
+    get('confirm-ok').dispatchEvent(new Event('click'))
+  }
+  await remove(500, { error: 'delete_incomplete', files: 1, fileIds: ['a'], stillOnline: [{ id: 'b', filename: 'b.bin', url: '/d/b/b.bin' }] })
+  await vi.waitFor(() => expect(text('drop-status')).toBe('still online: b.bin · delete the link again'))
+  expect(ids()).toEqual(['group', 'b', 'other'])
+  await remove(200, { deleted: true, files: 1, fileIds: ['b'] })
+  await vi.waitFor(() => expect(text('toast')).toBe('deleted the link and 1 file'))
+  expect(ids()).toEqual(['other'])
+})
+
 it('shows the upload date and time of a card on the same clock', async () => {
   vi.stubEnv('TZ', 'Asia/Kolkata')
   const uploadedAt = Date.parse('2026-12-26T01:00:00+05:30')

@@ -14,7 +14,9 @@ class Fake extends EventTarget {
   constructor(readonly tag: string) { super() }
   get textContent(): string { return this.own + this.children.map((c) => c.textContent).join('') }
   set textContent(text: string) { this.replaceChildren(); this.own = text }
-  setAttribute() {}
+  attributes: Record<string, string> = {}
+  setAttribute(name: string, value: string) { this.attributes[name] = value }
+  showModal() {}
   adopt(kids: Array<Fake | string>) {
     return kids.map((k) => {
       const node = typeof k === 'string' ? Object.assign(new Fake('#text'), { own: k }) : k
@@ -58,8 +60,36 @@ async function openFile(cfg: Record<string, unknown>, ...onStage: Fake[]) {
   // @ts-expect-error plain JavaScript, bundled by scripts/build.mjs
   await import('../client/view.js')
   const retry = () => stage.all().filter((n) => n.tag === 'button' && n.textContent === 'Try again')
-  return { stage, fact, retry }
+  return { body, stage, fact, retry }
 }
+
+class Menu extends Fake {
+  id = 'more'
+  items = new Fake('div')
+  querySelector() { return this.items }
+}
+
+it('deletes all files of a link for everyone, or names those that are still online', async () => {
+  const at = { href: '/c/group', hash: '' }
+  vi.stubGlobal('location', at)
+  vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'docshare.recent' ? '[{"id":"a"}]' : null })
+  const answers = [
+    Response.json({ error: 'delete_incomplete', files: 1, fileIds: ['x'], stillOnline: [{ id: 'y', filename: 'y.txt', url: '/d/y/y.txt' }] }, { status: 500 }),
+    Response.json({ deleted: true, files: 1, fileIds: ['y'] }),
+  ]
+  vi.stubGlobal('fetch', vi.fn(async () => answers.shift()))
+  const menu = new Menu('details')
+  const { body } = await openFile({ kind: 'collection', files: [{ name: 'x.txt' }, { name: 'y.txt' }] }, menu)
+  const [button] = menu.items.children
+  const press = () => button.dispatchEvent(new Event('click'))
+  press()
+  expect(button.textContent).toBe('Delete all 2 files for everyone?')
+  press()
+  await vi.waitFor(() => expect(body.all().find((n) => n.tag === 'dialog')?.textContent).toBe('Still online. Delete again to finish.Closey.txt'))
+  expect(at.href).toBe('/c/group')
+  press()
+  await vi.waitFor(() => expect(at.href).toBe('/'))
+})
 
 it('says that only the first part of a text is there, and loads it again on request', async () => {
   const get = vi.fn(async () => { throw new TypeError('Failed to fetch') })

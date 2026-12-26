@@ -319,10 +319,10 @@ function Invoke-Ls {
   }
 }
 
-# Accept a share URL (/d/<id>/..., /i/<id>.webp) or a bare id.
+# Accept a share URL (/d/<id>/..., /c/<id>, /i/<id>.webp) or a bare id.
 function Get-IdFrom($Ref) {
   $id = $Ref
-  if ($Ref -match '/d/([A-Za-z0-9]+)') { $id = $Matches[1] }
+  if ($Ref -match '/[cd]/([A-Za-z0-9]+)') { $id = $Matches[1] }
   elseif ($Ref -match '/i/([A-Za-z0-9]+)\.') { $id = $Matches[1] }
   if ($id -notmatch '^[A-Za-z0-9]{8,32}$') { Die "not a docshare URL or id: $Ref" $EX_USAGE }
   return $id
@@ -347,9 +347,21 @@ function Invoke-Rm($Refs) {
   $failed = $false
   foreach ($id in $ids) {
     $r = Invoke-Api 'Post' '/api/delete' @{ id = $id }
-    if (Test-Ok $r) { "deleted $id" }
-    elseif ($r.Status -eq 404) { [Console]::Error.WriteLine("docshare: ${id}: already gone") }
-    else { [Console]::Error.WriteLine("docshare: ${id}: delete failed (HTTP $($r.Status)) $($r.Body.error)"); $failed = $true }
+    if (Test-Ok $r) {
+      if ($r.Body.files -gt 1) { "deleted $id and its $($r.Body.files) files" }
+      elseif ($r.Body.files -eq 1) { "deleted $id and its file" }
+      else { "deleted $id" }
+    } elseif ($r.Status -eq 404) {
+      # With -All it went just now, together with the link that showed it.
+      if (-not $All) { [Console]::Error.WriteLine("docshare: ${id}: already gone") }
+    } else {
+      $failed = $true
+      if ($r.Body.stillOnline) {
+        [Console]::Error.WriteLine("docshare: ${id}: $($r.Body.files) deleted, but still online:")
+        foreach ($f in $r.Body.stillOnline) { [Console]::Error.WriteLine("  $($f.url)") }
+        [Console]::Error.WriteLine("docshare: hint: $($r.Body.hint)")
+      } else { [Console]::Error.WriteLine("docshare: ${id}: delete failed (HTTP $($r.Status)) $($r.Body.error)") }
+    }
   }
   if ($failed) { exit $EX_SERVER }
 }

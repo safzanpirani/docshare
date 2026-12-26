@@ -41,7 +41,8 @@ usage: docshare [options] <file|dir|->...    upload files, print one URL and
                                              also opens it
        docshare ls [--json]                  list your uploads
        docshare rm <address|url|id>... | rm --all
-                                             delete uploads
+                                             delete uploads; a --together link
+                                             goes with its files
        docshare usage [--json]               daily quota + service storage
        docshare make-room [bytes] [--dry-run]
                                              delete your oldest uploads until
@@ -949,7 +950,7 @@ cmd_open() {
 }
 
 cmd_rm() {
-  local refs=() all=0 ref id failed=0
+  local refs=() all=0 ref id files online failed=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=1 ;;
@@ -977,9 +978,20 @@ cmd_rm() {
   for ref in "${refs[@]}"; do
     id=$(id_from "$ref")
     api POST /api/delete "{\"id\":\"$id\"}"
-    if ok; then echo "deleted $id"
-    elif [ "$STATUS" = 404 ]; then echo "docshare: $id: already gone" >&2
-    else echo "docshare: $id: delete failed (HTTP $STATUS) $(json_field "$BODY" error)" >&2; failed=1
+    files=$(json_field "$BODY" files)
+    if ok; then
+      case "$files" in ''|0) echo "deleted $id" ;; 1) echo "deleted $id and its file" ;; *) echo "deleted $id and its $files files" ;; esac
+    elif [ "$STATUS" = 404 ]; then
+      # With --all it went just now, together with the link that showed it.
+      [ "$all" = 1 ] || echo "docshare: $id: already gone" >&2
+    else
+      failed=1
+      online=$(printf '%s' "$BODY" | grep -oE '"stillOnline":\[.*' | grep -oE '"url":"[^"]*"' | sed -e 's/^"url":"/  /' -e 's/"$//') || true
+      if [ -n "$online" ]; then
+        printf 'docshare: %s: %s deleted, but still online:\n%s\ndocshare: hint: %s\n' "$id" "$files" "$online" "$(json_field "$BODY" hint)" >&2
+      else
+        echo "docshare: $id: delete failed (HTTP $STATUS) $(json_field "$BODY" error)" >&2
+      fi
     fi
   done
   [ "$failed" = 0 ] || exit "$EX_SERVER"

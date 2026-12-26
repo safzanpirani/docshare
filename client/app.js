@@ -173,8 +173,8 @@ function updateRecent(id, patch) {
   saveRecent(items)
   renderRecent()
 }
-function removeRecent(id) {
-  saveRecent(loadRecent().filter((x) => x.id !== id))
+function removeRecent(...ids) {
+  saveRecent(loadRecent().filter((x) => !ids.includes(x.id)))
   renderRecent()
 }
 function removeExpired() {
@@ -185,9 +185,11 @@ function removeExpired() {
 // Delete from the server, then drop it from local history.
 async function deleteItem(item, btn) {
   const quotaNote = item.kind === 'doc' ? ', and refunds today’s quota when you’re the uploader' : ''
+  const isSet = item.url.includes('/c/') // several files behind one link
+  const count = item.count || parseInt(item.filename)
   const okToDelete = await confirmDialog({
-    title: 'Delete this file?',
-    message: `“${item.filename || item.id}” will be removed from the server. This frees storage${quotaNote}.`,
+    title: isSet ? 'Delete these files?' : 'Delete this file?',
+    message: `${isSet ? `This link and ${count ? `its ${count}` : 'all its'} files` : `“${item.filename || item.id}”`} will be removed from the server. This frees storage${quotaNote}.`,
     confirmLabel: 'Delete',
     danger: true,
   })
@@ -200,10 +202,17 @@ async function deleteItem(item, btn) {
       body: JSON.stringify({ id: item.id }),
     })
     const data = await res.json().catch(() => ({}))
+    if (data.stillOnline) {
+      const others = data.error === 'files_still_online' // the link itself is gone
+      removeRecent(...data.fileIds, ...(others ? [item.id] : []))
+      refreshUsage()
+      setStatus(`still online: ${data.stillOnline.map((f) => f.filename).join(', ')} · ${others ? 'not uploaded by you' : 'delete the link again'}`, true)
+      return
+    }
     if (!res.ok && res.status !== 404) throw new Error(data.error || `http ${res.status}`)
-    removeRecent(item.id)
+    removeRecent(item.id, ...(data.fileIds || []))
     refreshUsage()
-    toast('deleted')
+    toast(data.files ? `deleted the link and ${data.files} file${data.files === 1 ? '' : 's'}` : 'deleted')
   } catch (e) {
     toast(`delete failed: ${e.message}`)
     if (btn) { btn.disabled = false; btn.innerHTML = `${svgTrash()} Delete` }

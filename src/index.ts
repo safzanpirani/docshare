@@ -1230,14 +1230,17 @@ app.get('/api/info/:id', async (c) => {
 // it can delete the file (no accounts exist). Frees the global storage counter
 // and refunds the uploader's daily quota when the uploader (same IP, or the
 // holder of the upload's owner token) deletes a file uploaded today.
+// With `onlyOf`, an upload with another owner tag stays as it is.
 async function deleteUpload(
   env: Bindings,
   id: string,
   ip: string,
   callerOwnerTag: string | undefined,
-): Promise<{ kind: 'image'; format: ImageFormat } | { kind: 'doc' } | undefined> {
+  onlyOf?: string,
+): Promise<{ kind: 'image'; format: ImageFormat } | { kind: 'doc' } | { kind: 'other_owner' } | undefined> {
   const found = await findImage(env.BUCKET, id)
   if (found) {
+    if (onlyOf !== undefined && found.head.customMetadata?.ownerTag !== onlyOf) return { kind: 'other_owner' }
     const size = found.head.size
     await env.BUCKET.delete(found.key)
     await env.BUCKET.delete(`img/${id}.ocr.json`)
@@ -1250,6 +1253,7 @@ async function deleteUpload(
   const metaObj = await env.BUCKET.get(`meta/${id}.json`)
   const meta = metaObj ? await metaObj.json<DocMeta>() : undefined
   if (!doc && !meta) return undefined
+  if (onlyOf !== undefined && meta?.ownerTag !== onlyOf) return { kind: 'other_owner' }
 
   const chargedSize = chargedDocSize(meta, doc?.size ?? 0)
   const uploadedAt = Number(meta?.uploadedAt ?? 0)
@@ -1275,9 +1279,52 @@ async function deleteUpload(
   return { kind: 'doc' }
 }
 
+// Taking down a link to several files takes down the files: whoever opened it
+// has their own links too. Not in deleteUpload, because making room may evict
+// the link of files that have to stay. The link itself goes last, so after a
+// failure the same call finds the files that are left.
+async function deleteCollection(env: Bindings, id: string, meta: DocMeta, ip: string, callerOwnerTag: string | undefined) {
+  const gone: string[] = [], failed: string[] = [], others: string[] = []
+  for (const member of meta.collection ?? []) {
+    try {
+      // Anyone may gather any file whose id they know, so only the owner's own go.
+      const result = await deleteUpload(env, member, ip, callerOwnerTag, meta.ownerTag ?? '')
+      if (result?.kind === 'other_owner') others.push(member)
+      else if (result) gone.push(member)
+    } catch (e) {
+      console.error('delete_member_failed', (e as Error).message)
+      failed.push(member)
+    }
+  }
+  const stillOnline: Array<{ id: string; filename: string; url: string }> = []
+  if (failed.length || others.length) {
+    const list = await env.BUCKET.get(`doc/${id}`)
+    const { files } = list ? await list.json<{ files: Array<{ id: string; filename: string; url: string; expiresAt: number }> }>() : { files: [] }
+    for (const member of [...failed, ...others]) {
+      const { filename, url, expiresAt } = files.find((f) => f.id === member) ?? { filename: member, url: `${env.PUBLIC_ORIGIN}/d/${member}`, expiresAt: 0 }
+      if (failed.includes(member) || !expiresAt || expiresAt > Date.now()) stillOnline.push({ id: member, filename, url })
+    }
+  }
+  if (!failed.length) await deleteUpload(env, id, ip, callerOwnerTag)
+  return { files: gone.length, fileIds: gone, stillOnline, failed: failed.length > 0 }
+}
+
 async function deleteResponse(c: Context<{ Bindings: Bindings }>, id: string) {
   const callerOwnerTag = await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER))
-  const result = await deleteUpload(c.env, id, clientIp(c.req.raw), callerOwnerTag)
+  const ip = clientIp(c.req.raw)
+  const meta = await (await c.env.BUCKET.get(`meta/${id}.json`))?.json<DocMeta>()
+  if (meta?.collection) {
+    const { failed, stillOnline, ...done } = await deleteCollection(c.env, id, meta, ip, callerOwnerTag)
+    // An error status, because older clients say "deleted" to anything else.
+    if (failed) {
+      return c.json({ error: 'delete_incomplete', id, ...done, stillOnline, hint: 'Some files could not be deleted. Delete the same link again to finish.' }, 500)
+    }
+    if (stillOnline.length) {
+      return c.json({ error: 'files_still_online', id, ...done, stillOnline, hint: 'The link is gone, but these files were uploaded with another owner token or without one. Delete each by its own URL.' }, 409)
+    }
+    return c.json({ deleted: true, id, kind: 'doc', ...done })
+  }
+  const result = await deleteUpload(c.env, id, ip, callerOwnerTag)
   if (!result) return c.json({ error: 'not_found', hint: 'Already deleted or expired.' }, 404)
   return c.json({ deleted: true, id, ...result })
 }
@@ -1306,6 +1353,7 @@ const deleteByPath = (id: string) => async (c: Context<{ Bindings: Bindings }>) 
 }
 app.delete('/d/:id/:filename', (c) => deleteByPath(c.req.param('id'))(c))
 app.delete('/d/:id', (c) => deleteByPath(c.req.param('id'))(c))
+app.delete('/c/:id', (c) => deleteByPath(c.req.param('id'))(c))
 app.delete('/i/:filename{[A-Za-z0-9]+\\.(webp|png)}', (c) => {
   const parsed = parseImageKey(`img/${c.req.param('filename')}`)
   if (!parsed) return c.json({ error: 'bad_id' }, 400)

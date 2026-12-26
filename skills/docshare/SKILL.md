@@ -28,7 +28,7 @@ docshare --make-room big.zip        # if a limit blocks it, delete your oldest u
 
 docshare ls                         # your uploads: id, size, time left, name, URL, address
 docshare open docshare://<id>       # URL, name, size, expiry, live/expired (read only); --browser opens it
-docshare rm <address-url-or-id>...  # delete specific uploads
+docshare rm <address-url-or-id>...  # delete specific uploads; a --together link goes with its files
 docshare rm --all                   # delete every upload made with your token
 docshare usage                      # today's quota and service storage
 docshare make-room 50000000 --dry-run   # what would be deleted to fit 50 MB
