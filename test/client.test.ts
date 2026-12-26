@@ -166,6 +166,44 @@ it('caps log search results even on a single long line', () => {
   expect(Lines.prototype.search.call(view, 'x')).toBe(50_000)
 })
 
+it('loads each part of a large log once, also when the filter is used meanwhile', async () => {
+  class Node extends EventTarget {
+    style = { setProperty() {} }
+    children: Node[] = []
+    disabled = false
+    append(...nodes: Node[]) { this.children.push(...nodes) }
+    replaceChildren(...nodes: Node[]) { this.children = nodes }
+    setAttribute() {}
+  }
+  vi.stubGlobal('document', { createElement: () => new Node() })
+  vi.stubGlobal('scrollY', 0)
+  vi.stubGlobal('scrollTo', () => {})
+  const answers: Array<() => void> = []
+  vi.stubGlobal('fetch', vi.fn(() => new Promise((done) => answers.push(() => done(new Response('three\nfour\n', { status: 206 }))))))
+  const raw = ['one', 'two', 'last']
+  const root = new Node()
+  const view = Object.assign(Object.create(Lines.prototype), {
+    cfg: { path: '/d/a/a.log' }, raw, plain: raw, rows: null, breakAt: 2, next: 100, end: { from: 111 },
+    root, near: { disconnect() {}, observe() {} }, seen: new Set(), fill() {}, paint() {},
+  })
+  const press = () => {
+    const more = root.children[1].children[1]
+    if (!more.disabled) more.dispatchEvent(new Event('click'))
+  }
+  view.layout()
+  press()
+  view.rows = [0]
+  view.layout()
+  view.rows = null
+  view.layout()
+  press()
+  for (const answer of answers) answer()
+  await vi.waitFor(() => expect(view.end).toBe(null))
+  await new Promise((done) => setTimeout(done, 20))
+  expect(raw).toEqual(['one', 'two', 'three', 'four', 'last'])
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
 it('refuses a zip entry that expands past its declared size or asks for bytes outside the archive', async () => {
   const head = new Uint8Array(30)
   head.set([80, 75, 3, 4])

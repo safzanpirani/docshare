@@ -197,7 +197,10 @@ export class Lines {
 
   // ---- the middle of a very large file
   gap() {
-    const from = this.next ?? 4 * 1024 * 1024, missing = this.end.from - from
+    const from = this.next ?? 4 * 1024 * 1024
+    // The same bar until this part is here: a new one could load it a second time.
+    if (this.barFrom === from) return this.bar
+    const missing = this.end.from - from
     const say = `${(missing / 1024 / 1024).toFixed(missing < 1e7 ? 1 : 0)} MB not loaded`
     const status = el('span', { role: 'status' }, say)
     const more = button('Load 8 MB more', async () => {
@@ -217,7 +220,9 @@ export class Lines {
         more.disabled = false
       }
     })
-    return el('div', { class: 'skipped' }, status, more, button('Go to the end', () => scrollTo(0, document.body.scrollHeight)))
+    this.barFrom = from
+    this.bar = el('div', { class: 'skipped' }, status, more, button('Go to the end', () => scrollTo(0, document.body.scrollHeight)))
+    return this.bar
   }
   append(bytes, to) {
     // Parts are cut anywhere, so join the last half line with this part.
