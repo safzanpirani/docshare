@@ -57,6 +57,13 @@ function Die($Message, $Code = 1) {
 function Say($Message) { if (-not $Quiet) { [Console]::Error.WriteLine($Message) } }
 
 $endpoint = if ($env:DOCSHARE_ENDPOINT) { $env:DOCSHARE_ENDPOINT.TrimEnd('/') } else { 'https://docs.safzan.dev' }
+# One spelling for each server, or the same one would count as another below:
+# capitals in the scheme and host mean nothing, and neither does https' own port.
+if ($endpoint -match '^([^:/]+)://([^/]*@)?([^/]*)(.*)$') {
+  $scheme = $Matches[1].ToLowerInvariant(); $user = $Matches[2]; $server = $Matches[3].ToLowerInvariant(); $path = $Matches[4]
+  if ($scheme -eq 'https') { $server = $server -replace ':443$', '' }
+  $endpoint = "${scheme}://$user$server$path"
+}
 
 # ---------------------------------------------------------------- identity
 

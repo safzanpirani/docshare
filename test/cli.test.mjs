@@ -637,7 +637,9 @@ printf '{"items":[]}\\n200'
   await mkdir(config, { recursive: true })
   await writeFile(join(config, 'owner-token'), 'the-saved-owner-token')
   await writeFile(join(config, 'admin-key'), 'the-saved-admin-key')
-  for (const endpoint of [undefined, 'https://docs.safzan.dev/']) assert.deepEqual(await sent(endpoint), ['the-saved-owner-token', 'the-saved-admin-key'])
+  for (const endpoint of [undefined, 'https://docs.safzan.dev/', 'HTTPS://docs.safzan.dev', 'https://Docs.Safzan.DEV//', 'https://docs.safzan.dev:443', 'Https://DOCS.safzan.dev:443/']) {
+    assert.deepEqual(await sent(endpoint), ['the-saved-owner-token', 'the-saved-admin-key'], endpoint)
+  }
 
   for (const [endpoint, host] of [
     ['https://your.example', 'your.example'], ['https://docs.safzan.dev@Your.example:8443/x/', 'your.example_8443'], ['http://docs.safzan.dev', 'docs.safzan.dev'],

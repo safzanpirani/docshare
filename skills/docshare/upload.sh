@@ -19,7 +19,17 @@
 set -euo pipefail
 
 ENDPOINT="${DOCSHARE_ENDPOINT:-https://docs.safzan.dev}"
-ENDPOINT="${ENDPOINT%/}"
+while [ "$ENDPOINT" != "${ENDPOINT%/}" ]; do ENDPOINT=${ENDPOINT%/}; done
+# One spelling for each server, or the same one would count as another below:
+# capitals in the scheme and host mean nothing, and neither does https' own port.
+host=${ENDPOINT#*://}; path=${host#"${host%%/*}"}; host=${host%%/*}
+user=${host%"${host##*@}"}
+host=$(printf '%s' "${host##*@}" | tr '[:upper:]' '[:lower:]')
+case "$ENDPOINT" in *://*)
+  scheme=$(printf '%s' "${ENDPOINT%%://*}" | tr '[:upper:]' '[:lower:]')
+  [ "$scheme" != https ] || host=${host%:443}
+  ENDPOINT="$scheme://$user$host$path" ;;
+esac
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/docshare"
 TOKEN_FILE="$CONFIG_DIR/owner-token"
 ADMIN_KEY_FILE="${DOCSHARE_ADMIN_KEY_FILE:-}"
@@ -28,8 +38,7 @@ if [ "$ENDPOINT" = https://docs.safzan.dev ]; then
 else
   # The saved files belong to docs.safzan.dev: whoever runs another server could
   # use what it is sent there. So that one gets a token of its own, by host.
-  host=${ENDPOINT#*://}; host=${host%%/*}
-  TOKEN_FILE="$TOKEN_FILE.$(printf '%s' "${host##*@}" | tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9.-' _)"
+  TOKEN_FILE="$TOKEN_FILE.$(printf '%s' "$host" | LC_ALL=C tr -c 'a-z0-9.-' _)"
 fi
 TOKEN_FILE="${DOCSHARE_TOKEN_FILE:-$TOKEN_FILE}"
 
