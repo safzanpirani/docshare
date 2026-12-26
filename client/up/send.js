@@ -20,6 +20,8 @@ const online = (signal) => navigator.onLine === false ? new Promise((done, fail)
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE) || '{}') } catch { return {} } }
 const save = (all) => { try { localStorage.setItem(STORE, JSON.stringify(all)) } catch { /* resuming is a convenience */ } }
 const keyOf = (file) => `${file.name}|${file.size}|${file.lastModified}`
+// Unfinished uploads end after 24 hours on the server.
+const usable = (job) => !!job?.hashes && Date.now() - job.at <= 20 * 3600 * 1000
 function forget(file) { const all = load(); delete all[keyOf(file)]; save(all) }
 
 // Another tab may be sending different bytes under the same key (two folders
@@ -91,7 +93,7 @@ async function send(file, options, mine) {
   const { headers, begin, facts, signal, onProgress, onState } = options
   const remember = () => { if (mine) { const all = load(); all[keyOf(file)] = job; save(all) } }
   let job = mine ? load()[keyOf(file)] : undefined
-  if (job && (!job.hashes || Date.now() - job.at > 20 * 3600 * 1000)) job = undefined
+  if (!usable(job)) job = undefined
   signal.throwIfAborted()
   if (job) {
     for (const n of Object.keys(job.etags)) {
@@ -171,8 +173,11 @@ async function send(file, options, mine) {
     // The server no longer knows this upload: start over once.
     if (resumed && [400, 404, 410].includes(e.status)) { forget(file); return send(file, options, mine) }
     if (mine && e.status && (e.status < 500 || e.status === 507)) forget(file)
-    // Read back, because a browser may refuse to remember anything.
-    e.kept = mine && Object.keys(load()[keyOf(file)]?.hashes || {}).length > 0
+    // Read back, because a browser may refuse to remember anything, or still
+    // hold an earlier upload of this file.
+    const saved = mine ? load()[keyOf(file)] : undefined
+    const arrived = Object.keys(job.etags)
+    e.kept = arrived.length > 0 && saved?.id === job.id && usable(saved) && arrived.every((n) => saved.hashes[n])
     throw e
   }
 }

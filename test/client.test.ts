@@ -63,7 +63,7 @@ it('takes a full storage at the end as final and forgets the upload', async () =
 
 it('says that parts are kept only when a next attempt will find them', async () => {
   const file = new File(['abcdef'], 'clip.mp4', { lastModified: 1 })
-  let saved = '{}', remembers = true
+  let saved = '{}', remembers = true, afterPart1 = () => {}
   vi.stubGlobal('localStorage', { getItem: () => saved, setItem: (_key: string, value: string) => { if (!remembers) throw new Error('quota'); saved = value } })
   vi.stubGlobal('setTimeout', (done: () => void) => { queueMicrotask(done); return 0 })
   // Part 1 arrives; the line is dead for part 2.
@@ -71,7 +71,7 @@ it('says that parts are kept only when a next attempt will find them', async () 
     upload = {}; url = ''; status = 200; responseText = '{"etag":"x"}'
     onload() {} onerror() {} setRequestHeader() {} abort() {}
     open(_method: string, url: string) { this.url = url }
-    send() { if (this.url.endsWith('/1')) this.onload(); else this.onerror() }
+    send() { if (this.url.endsWith('/1')) { this.onload(); afterPart1() } else this.onerror() }
   })
   const send = () => sendFile(file, { begin: async () => ({ id: 'a', uploadId: 'u', partSize: 3, parts: 2 }), signal: new AbortController().signal, onProgress: () => {}, onState: () => {} })
   try {
@@ -79,7 +79,16 @@ it('says that parts are kept only when a next attempt will find them', async () 
     saved = '{}'
     remembers = false
     await expect(send()).rejects.toMatchObject({ message: 'network', kept: false })
-  } finally { vi.unstubAllGlobals() }
+    // What is remembered belongs to an older upload that has ended.
+    saved = JSON.stringify({ 'clip.mp4|6|1': { id: 'old', at: Date.now() - 30 * 3600_000, partSize: 3, parts: 2, etags: { 1: 'x' }, hashes: { 1: 'h' } } })
+    await expect(send()).rejects.toMatchObject({ message: 'network', kept: false })
+    saved = '{}'
+    remembers = true
+    // The device slept for a day between the two parts.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    afterPart1 = () => vi.setSystemTime(Date.now() + 21 * 3600_000)
+    await expect(send()).rejects.toMatchObject({ message: 'network', kept: false })
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
 })
 
 it('gives two tabs their own uploads when different files look the same', async () => {
