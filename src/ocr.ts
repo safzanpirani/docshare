@@ -1,15 +1,22 @@
 const OCR_PROMPT =
   'Extract all text visible in this image. Output only the extracted text — no preamble, no commentary, no markdown. Preserve line breaks where they are meaningful.'
 
+const GEMINI_HOST = 'generativelanguage.googleapis.com'
+
 export async function runOcr(
   imageBytes: ArrayBuffer,
   mimeType: string,
   apiKey: string,
   model: string,
 ): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model,
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`
+  const url = new URL(
+    `https://${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+  )
+  // Google's service takes the key in x-goog-api-key; keeping it out of the URL
+  // stops it landing in request logs and proxy traces.
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (url.hostname === GEMINI_HOST) headers['x-goog-api-key'] = apiKey
+  else url.searchParams.set('key', apiKey)
 
   const body = {
     contents: [
@@ -30,9 +37,9 @@ export async function runOcr(
     generationConfig: { temperature: 0 },
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(url.toString(), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   })
 
