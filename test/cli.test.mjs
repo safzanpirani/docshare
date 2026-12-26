@@ -539,37 +539,50 @@ for (const [archiver, tool, options] of [
   await mkdir(join(share, 'sub'), { recursive: true })
   await mkdir(logs, { recursive: true })
   await writeFile(join(logs, '..', 'real.log'), 'real')
-  await symlink('../outside/real.log', join(share, 'linked.log'))
-  const contents = async () => { zip = undefined; await start(share); return unzip(zip) }
-  assert.deepEqual(await contents(), { 'share/linked.log': 'real' })
-
-  await writeFile(join(share, 'README'), 'r')
-  await writeFile(join(logs, 'old.txt'), 'old')
-  await symlink('README', join(share, 'again'))
-  await symlink(logs, join(share, 'sub', 'logs')) // a whole folder, with a link in it
-  await symlink('../real.log', join(logs, 'latest'))
-  await symlink('sub/logs', join(share, 'twice'))
-  await symlink('nowhere', join(share, '.DS_Store')) // never goes along
-  assert.deepEqual(await contents(), {
-    'share/README': 'r', 'share/again': 'r', 'share/linked.log': 'real',
-    'share/sub/logs/old.txt': 'old', 'share/sub/logs/latest': 'real', 'share/twice/old.txt': 'old', 'share/twice/latest': 'real',
-  })
-
-  zip = undefined
-  const refused = async (place, target, code, says) => {
+  const follow = tool === 'upload.sh' ? '--follow-links' : '-FollowLinks'
+  let said
+  const contents = async (...flags) => { zip = undefined; said = (await start(...flags, share)).stderr; return unzip(zip) }
+  const refused = async (place, target, says, ...args) => {
     await symlink(target, place)
-    await assert.rejects(start(share), (e) => {
-      assert.deepEqual([e.code, e.stdout, zip], [code, '', undefined])
+    zip = undefined
+    await assert.rejects(start(...args, share), (e) => {
+      assert.deepEqual([e.code, e.stdout, zip], [65, '', undefined])
       assert.ok(e.stderr.includes(says) && e.stderr.includes(`${place.slice(dir.length)} -> ${target}`), e.stderr)
       return true
     })
     await rm(place)
   }
-  await refused(join(share, 'gone'), '../nowhere', 66, 'broken link')
-  await refused(join(logs, 'gone'), 'gone', 66, 'broken link') // to itself, in a linked folder
-  await refused(join(share, 'sub', 'up'), '..', 65, 'leads back')
-  await refused(join(share, 'sub', 'all'), dir, 65, 'leads back')
-  await refused(join(logs, 'back'), share, 65, 'leads back') // over two links
+  // Nothing at all is sent, not even the file named before the folder.
+  await refused(join(share, 'linked.log'), '../outside/real.log', 'leads out of the folder', join(dir, 'a.txt'))
+  await symlink('../outside/real.log', join(share, 'linked.log'))
+  assert.deepEqual(await contents(follow), { 'share/linked.log': 'real' })
+  await rm(join(share, 'linked.log'))
+
+  await writeFile(join(share, 'README'), 'r')
+  await writeFile(join(logs, 'old.txt'), 'old')
+  await mkdir(join(share, 'gone')) // a name that a careless pattern would leave out as well
+  await writeFile(join(share, 'gone', 'here'), 'h')
+  await symlink('../README', join(share, 'sub', 'again'))
+  await symlink('sub', join(share, 'twice'))
+  await symlink(share, join(share, '.DS_Store')) // never goes along
+  const odd = 'g[o]*n?e\\ $'
+  await symlink('../nowhere', join(share, 'sub', odd))
+  await symlink('self', join(share, 'self'))
+  const inside = { 'share/README': 'r', 'share/gone/here': 'h', 'share/sub/again': 'r', 'share/twice/again': 'r' }
+  assert.deepEqual(await contents(), inside)
+  assert.ok(said.includes(`/share/sub/${odd} -> ../nowhere\n`) && said.includes('/share/self -> self\n'), said)
+
+  await refused(join(share, 'sub', 'logs'), logs, 'leads out of the folder')
+  await symlink(logs, join(share, 'sub', 'logs')) // a whole folder, with links in it
+  await symlink('../real.log', join(logs, 'latest'))
+  await symlink('nowhere', join(logs, 'lost'))
+  assert.deepEqual(await contents(follow), {
+    ...inside, 'share/sub/logs/old.txt': 'old', 'share/sub/logs/latest': 'real', 'share/twice/logs/old.txt': 'old', 'share/twice/logs/latest': 'real',
+  })
+  await refused(join(logs, 'back'), share, 'leads back', follow) // over two links
+  await refused(join(share, 'sub', 'all'), dir, 'leads back', follow)
+  await rm(join(share, 'sub', 'logs'))
+  await refused(join(share, 'sub', 'up'), '..', 'leads back')
 })
 
 test('CLI does not continue the upload of another owner', async (t) => {

@@ -23,7 +23,8 @@ previews get the bytes from the same link.
   again, and picking the same file again continues an upload that was cut off.
 - **Several files** dropped together also get one link for all of them (`/c/<id>`).
 - **Folders** are zipped in the browser and upload as one `<folder>.zip`. The CLI
-  does the same for `docshare <dir>`.
+  does the same for `docshare <dir>`: links inside the folder go along as files,
+  one that leads out of it stops the upload unless you add `--follow-links`.
 - **A link that ended** says whether and when the file expired or was deleted.
 
 Deployed at **docs.safzan.dev** — independent of seeshare (`share.safzan.dev`):

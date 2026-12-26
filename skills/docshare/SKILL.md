@@ -20,7 +20,8 @@ Windows the switches are PowerShell style (`-Json`, `-Raw`, `-MakeRoom`).
 docshare report.pdf                 # prints the share URL and its docshare://<id> address
 docshare a.log b.log c.png          # one URL per line, in order
 docshare --together a.mp4 b.mp4     # one link that shows all of them
-docshare ./build/                   # a directory uploads as build.zip
+docshare ./build/                   # a directory uploads as build.zip, links inside it as the files they lead to
+docshare --follow-links ./out/      # needed when links lead out of the directory: sends those files as well
 some-cmd 2>&1 | docshare - -n build.log   # upload piped output
 docshare --raw notes.md             # URL with ?raw=1, for another agent to read
 docshare --json dist.zip            # {"id","address","url","rawUrl","filename","size","expiresAt"}
@@ -36,7 +37,7 @@ docshare make-room 50000000 --dry-run   # what would be deleted to fit 50 MB
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$HOME\.claude\skills\docshare\upload.ps1" C:\path\to\file
-# same subcommands: ls, rm, usage, make-room (not open or addresses); switches: -Raw -Json -MakeRoom -Quiet -All -DryRun
+# same subcommands: ls, rm, usage, make-room (not open or addresses); switches: -Raw -Json -MakeRoom -FollowLinks -Quiet -All -DryRun
 # no part upload, --together or --browser there yet; piped input: use -Stdin -Name build.log (Windows PowerShell 5.1 rejects a bare '-')
 ```
 
@@ -59,6 +60,7 @@ too. A malformed address exits 64; an upload that is gone exits 66.
 | 2 | network or server error | read the stderr line; retry once |
 | 3 | a daily/storage cap or rate limit refused it | see "When an upload is refused" |
 | 64 | bad arguments or malformed address | check `--help` |
+| 65 | an empty file or folder, or a link that leads out of the folder; nothing of it was sent | read the stderr line; add `--follow-links` only if the user wants the linked files shared too |
 | 66 | file not found, or no such upload for `open` | fix the path; the upload expired or was deleted |
 
 ## Which URL to hand over

@@ -68,6 +68,8 @@ upload options:
                  filename, size, expiresAt
   --make-room    if a daily/storage cap blocks the upload, delete your oldest
                  uploads to fit it (reported on stderr)
+  --follow-links a folder with links that lead out of it: send the files they
+                 lead to as well (without this, such a folder is refused)
   --together     several files: print one link that shows them all
   -n, --name N   filename for stdin (-) uploads (default: stdin.txt)
   -q, --quiet    no progress output
@@ -92,7 +94,8 @@ addresses:
   address never writes.
 
 exit codes: 0 ok, 2 server/network error, 3 refused by a cap or rate limit,
-64 bad usage or malformed address, 66 missing file or no such upload
+64 bad usage or malformed address, 65 empty file or folder, or a link that
+leads out of the folder, 66 missing file or no such upload
 EOF
 }
 
@@ -775,37 +778,64 @@ print_collection() {
   say "In a browser this link shows all ${#UPLOADED[@]} files; programs get a JSON list. $(until_clock "$(json_field "$BODY" expiresAt)")"
 }
 
-# The zip gets the contents of a link, not the link: its target may lie outside
-# the folder. So stop at a link without a target, and at one that leads to a
-# folder it is itself in, whose zip would have no end. Archivers differ on both.
-FOLLOWED=$'\n' # folders that links led to, each looked through once
-check_links() { # check_links <name> <folder, no link in its path> [folder of a link followed to get here]...
-  local name=$1 folder=$2 link target around
-  shift 2
+# The zip gets the contents of a link, not the link. So before anything is sent,
+# stop at a link that leads out of the folder, which may show more than was meant,
+# and at one that leads to a folder it is itself in: its zip would have no end.
+# Links without a target are left out.
+LEFT_OUT=() # their places in the folders to send
+check_links() { # check_links <name> <folder> <folder, no link in its path> <its place in the first one> [folder of a link followed to get here]...
+  local name=$1 root=$2 folder=$3 place=$4 link shown target around
+  shift 4
   while IFS= read -r -d '' link; do
-    [ -e "$link" ] || die "$name: broken link: $link -> $(readlink "$link"). Remove it or bring back its target, then run the command again" "$EX_NOINPUT"
-    [ -d "$link" ] || continue
-    target=$(cd "$link" && pwd -P) || die "$name: cannot read directory: $link" "$EX_NOINPUT"
+    shown="$link -> $(readlink "$link")"
+    if [ ! -e "$link" ]; then
+      LEFT_OUT+=("$place${link#"$folder"}")
+      echo "docshare: $name: left out a link whose target is missing: $shown" >&2
+      continue
+    fi
+    target=$(real_path "$link") || die "$name: cannot follow this link: $shown" "$EX_NOINPUT"
+    if [ "$FOLLOW_LINKS" = 0 ]; then
+      case "$target/" in "$root"/*) ;; *) die "$name: this link leads out of the folder: $shown. Nothing was sent. To send what it leads to as well, add --follow-links" 65 ;; esac
+    fi
+    [ -d "$target" ] || continue
     for around in "${link%/*}" "$@"; do
-      case "$around/" in "${target%/}/"*) die "$name: this link leads back into its own folder: $link -> $(readlink "$link"). Remove it, then run the command again" 65 ;; esac
+      case "$around/" in "${target%/}/"*) die "$name: this link leads back into its own folder: $shown. Remove it, then run the command again" 65 ;; esac
     done
-    case "$FOLLOWED" in *$'\n'"$target"$'\n'*) continue ;; esac
-    FOLLOWED+=$target$'\n'
-    check_links "$name" "$target" "${link%/*}" "$@"
+    check_links "$name" "$root" "$target" "$place${link#"$folder"}" "${link%/*}" "$@"
   done < <(find "$folder" -type l ! -name .DS_Store ! -name Thumbs.db ! -name desktop.ini -print0)
+}
+
+# Where a link with a target leads in the end. macOS had no "readlink -f" for long.
+real_path() {
+  local path=$1 next
+  if [ -d "$path" ]; then (cd "$path" && pwd -P); return; fi
+  while [ -L "$path" ]; do
+    next=$(readlink "$path")
+    case "$next" in /*) path=$next ;; *) path=${path%/*}/$next ;; esac
+  done
+  next=$(cd "${path%/*}/" && pwd -P) && printf '%s/%s' "${next%/}" "${path##*/}"
+}
+
+folder_path() { # folder_path <dir>
+  local dir
+  dir=$(cd "$1" && pwd -P) || die "cannot read directory: $1" "$EX_NOINPUT"
+  [ "$dir" != / ] || die "refusing to zip the root directory" "$EX_USAGE"
+  printf '%s' "$dir"
 }
 
 # zip_dir <dir> — zip a directory into $TMPZIP and print the zip's path. The
 # archive keeps the folder as its top level, so it unpacks into <dir>/.
 # Callers run it in $(...), so the caller creates $TMPZIP for cleanup to see.
 zip_dir() {
-  local dir parent base out
-  dir=$(cd "$1" && pwd -P) || die "cannot read directory: $1" "$EX_NOINPUT"
-  [ "$dir" != / ] || die "refusing to zip the root directory" "$EX_USAGE"
+  local dir parent base out place leave=()
+  dir=$(folder_path "$1")
   parent=$(dirname "$dir")
   base=$(basename "$dir")
-  check_links "$1" "$dir"
-  [ -n "$(find -L "$dir" -type f ! -name .DS_Store -print -quit)" ] || die "$1: folder is empty" 65
+  for place in ${LEFT_OUT[@]+"${LEFT_OUT[@]}"}; do
+    # As a pattern that matches only this name; both archivers know the backslash.
+    case "$place" in "$dir"/*) leave+=("$(printf '%s' "${place#"${parent%/}/"}" | sed 's/[][\\*?^$]/\\&/g')") ;; esac
+  done
+  [ -n "$(find -L "$dir" -type f ! -name .DS_Store -print -quit 2>/dev/null)" ] || die "$1: folder is empty" 65
   out=$(mktemp -d "$TMPZIP/z.XXXXXX")/$base.zip
   say "Zipping $base/"
   # bsdtar notes when each file was last read, and its own first read changes
@@ -814,10 +844,11 @@ zip_dir() {
   # bsdtar first: macOS's zip leaves the UTF-8 flag off non-ASCII names, so
   # Windows and Python unpack them garbled.
   if command -v bsdtar >/dev/null; then
-    (cd "$parent" && bsdtar -a -L -cf "$out" --exclude .DS_Store --exclude Thumbs.db --exclude desktop.ini "$base") \
+    (cd "$parent" && bsdtar -a -L -cf "$out" --exclude .DS_Store --exclude Thumbs.db --exclude desktop.ini ${leave[@]+"${leave[@]/#/--exclude=^}"} "$base") \
       || die "$1: bsdtar failed" 1
   elif command -v zip >/dev/null; then
-    (cd "$parent" && zip -qr -X "$out" "$base" -x '*/.DS_Store' '*/Thumbs.db' '*/desktop.ini') \
+    # Without the patterns ending in /*, zip would take in a folder that a link with such a name leads to.
+    (cd "$parent" && zip -qr -X "$out" "$base" -x '*/.DS_Store' '*/.DS_Store/*' '*/Thumbs.db' '*/Thumbs.db/*' '*/desktop.ini' '*/desktop.ini/*' ${leave[@]+"${leave[@]}"}) \
       || die "$1: zip failed" 1
   else
     die "uploading a directory needs zip or bsdtar on PATH" "$EX_UNAVAILABLE"
@@ -826,13 +857,14 @@ zip_dir() {
 }
 
 cmd_upload() {
-  local files=() name="" arg
+  local files=() name="" arg dir
   while [ $# -gt 0 ]; do
     case "$1" in
       --force) FORCE=1 ;;
       --raw) RAW=1 ;;
       --json) JSON=1 ;;
       --make-room) MAKE_ROOM=1 ;;
+      --follow-links) FOLLOW_LINKS=1 ;;
       --together) TOGETHER=1 ;;
       -q|--quiet) QUIET=1 ;;
       -n|--name) [ $# -ge 2 ] || die "--name needs a value" "$EX_USAGE"; name=$2; shift ;;
@@ -852,6 +884,9 @@ cmd_upload() {
     [ "$arg" = - ] || [ -f "$arg" ] || [ -d "$arg" ] || die "no such file: $arg" "$EX_NOINPUT"
     # Before the first upload. Files in /proc have a size only once read.
     [ ! -f "$arg" ] || [ -s "$arg" ] || [ "$(wc -c <"$arg" | tr -d ' ')" != 0 ] || die "$arg: file is empty" 65
+    [ "$arg" != - ] && [ -d "$arg" ] || continue
+    dir=$(folder_path "$arg")
+    check_links "$arg" "$dir" "$dir" "$dir"
   done
   # Finished files wait for the one link, so they are remembered for this very
   # command: another one that sends the same file must not take or forget them,
@@ -1083,6 +1118,7 @@ cmd_make_room() {
 RAW=0
 JSON=0
 MAKE_ROOM=0 # 1: asked for; then "safe" or "refused", see upload_one
+FOLLOW_LINKS=0
 QUIET=0
 TOGETHER=0
 TOGETHER_JOBS="" # the start of the names of its jobs

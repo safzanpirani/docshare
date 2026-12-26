@@ -11,7 +11,9 @@
 #
 # Upload options: -Raw (print the ?raw=1 URL), -Json (one JSON object per
 # file), -MakeRoom (delete your oldest uploads if a cap blocks the upload),
-# -Stdin (upload piped input; same as '-'), -Name <n> (filename for stdin),
+# -FollowLinks (a folder with links that lead out of it: send the files they
+# lead to as well; without this, such a folder is refused), -Stdin (upload piped
+# input; same as '-'), -Name <n> (filename for stdin),
 # -Quiet. Windows PowerShell 5.1 refuses a bare '-' after -File (exit 5), so
 # use -Stdin there.
 #
@@ -35,6 +37,7 @@ param(
   [switch]$Raw,
   [switch]$Json,
   [switch]$MakeRoom,
+  [switch]$FollowLinks,
   [switch]$Quiet,
   [switch]$All,
   [switch]$DryRun,
@@ -291,11 +294,14 @@ function Get-RealPath($Path) {
 }
 
 # The files of a folder as @{ Path; Entry }. The zip gets the contents of a link,
-# not the link: its target may lie outside the folder. $Folder has no link in its
-# path; $Around are the folders of the links that were followed to get here.
-function Get-FolderFiles($Name, $Folder, $Prefix, $Around) {
+# not the link. So stop at one that leads out of the folder, which may show more
+# than was meant; leave out one without a target. $Folder has no link in its path;
+# $Around are the folders of the links that were followed to get here.
+function Get-FolderFiles($Name, $Root, $Folder, $Prefix, $Around) {
   $children = Get-ChildItem -LiteralPath $Folder -Force | Where-Object { $_.Name -notin '.DS_Store', 'Thumbs.db', 'desktop.ini' }
   $slash = [string][System.IO.Path]::DirectorySeparatorChar
+  $ignoreCase = [System.StringComparison]::OrdinalIgnoreCase
+  $sameCase = if ($slash -eq '\') { $ignoreCase } else { [System.StringComparison]::Ordinal }
   foreach ($child in $children) {
     $entry = "$Prefix/$($child.Name)"
     $path = $child.FullName
@@ -304,28 +310,39 @@ function Get-FolderFiles($Name, $Folder, $Prefix, $Around) {
     if ($child.LinkType -in 'SymbolicLink', 'Junction') {
       $link = "$path -> $(@($child.Target)[0])"
       $path = Get-RealPath $path
-      if (-not $path) { Die "${Name}: broken link: $link. Remove it or bring back its target, then run the command again" $EX_NOINPUT }
+      if (-not $path) {
+        [Console]::Error.WriteLine("docshare: ${Name}: left out a link whose target is missing: $link")
+        continue
+      }
+      if (-not $FollowLinks -and -not "$path$slash".StartsWith("$Root$slash", $sameCase)) {
+        Die "${Name}: this link leads out of the folder: $link. Nothing was sent. To send what it leads to as well, add -FollowLinks" 65
+      }
       $isFolder = Test-Path -LiteralPath $path -PathType Container
       $within = @($Folder) + $Around
       # The zip of a folder that contains itself would have no end.
       foreach ($place in $within) {
-        if ($isFolder -and "$place$slash".StartsWith($path.TrimEnd($slash) + $slash, [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($isFolder -and "$place$slash".StartsWith($path.TrimEnd($slash) + $slash, $ignoreCase)) {
           Die "${Name}: this link leads back into its own folder: $link. Remove it, then run the command again" 65
         }
       }
     }
-    if ($isFolder) { Get-FolderFiles $Name $path $entry $within }
+    if ($isFolder) { Get-FolderFiles $Name $Root $path $entry $within }
     else { @{ Path = $path; Entry = $entry } }
   }
 }
 
-# Zip a directory to a temp folder and return the zip's path. The archive keeps
-# the folder as its top level, so it unpacks into <dir>\.
-function New-FolderZip($Dir) {
+function Read-Folder($Dir) {
   $item = Get-Item -LiteralPath $Dir
   if (-not $item.Parent) { Die "refusing to zip a drive root: $Dir" $EX_USAGE }
-  $files = @(Get-FolderFiles $Dir (Get-RealPath $item.FullName) $item.Name @())
-  if ($files.Count -eq 0) { Die "${Dir}: folder is empty" 65 }
+  $root = Get-RealPath $item.FullName
+  Get-FolderFiles $Dir $root $root $item.Name @()
+}
+
+# Zip a directory to a temp folder and return the zip's path. The archive keeps
+# the folder as its top level, so it unpacks into <dir>\.
+function New-FolderZip($Dir, $Files) {
+  $item = Get-Item -LiteralPath $Dir
+  if ($Files.Count -eq 0) { Die "${Dir}: folder is empty" 65 }
   Say "Zipping $($item.Name)\"
   $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("docshare-zip-" + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -335,7 +352,7 @@ function New-FolderZip($Dir) {
   Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
   $zip = [System.IO.Compression.ZipFile]::Open($out, [System.IO.Compression.ZipArchiveMode]::Create)
   try {
-    foreach ($f in $files) {
+    foreach ($f in $Files) {
       [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.Path, $f.Entry) | Out-Null
     }
   } finally { $zip.Dispose() }
@@ -344,10 +361,14 @@ function New-FolderZip($Dir) {
 
 function Invoke-Upload($Files) {
   if (-not $Files -or $Files.Count -eq 0) { Die 'usage: upload.ps1 [-Raw] [-Json] [-MakeRoom] <file|->...' $EX_USAGE }
-  foreach ($f in $Files) {
+  $folders = @{} # by position: their files, looked through before anything is sent
+  for ($i = 0; $i -lt $Files.Count; $i++) {
+    $f = $Files[$i]
     if ($f -ne '-' -and -not (Test-Path -LiteralPath $f)) { Die "no such file: $f" $EX_NOINPUT }
+    if ($f -ne '-' -and (Test-Path -LiteralPath $f -PathType Container)) { $folders[$i] = @(Read-Folder $f) }
   }
-  foreach ($f in $Files) {
+  for ($i = 0; $i -lt $Files.Count; $i++) {
+    $f = $Files[$i]
     if ($f -eq '-') {
       $tmp = [System.IO.Path]::GetTempFileName()
       try {
@@ -356,8 +377,8 @@ function Invoke-Upload($Files) {
         $stdin.CopyTo($out); $out.Close()
         Send-File $tmp $Name
       } finally { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
-    } elseif (Test-Path -LiteralPath $f -PathType Container) {
-      $zip = New-FolderZip $f
+    } elseif ($folders.ContainsKey($i)) {
+      $zip = New-FolderZip $f $folders[$i]
       try { Send-File $zip (Split-Path -Leaf $zip) }
       finally { Remove-Item -LiteralPath (Split-Path -Parent $zip) -Recurse -Force -ErrorAction SilentlyContinue }
     } else {
