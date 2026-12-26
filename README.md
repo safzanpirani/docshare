@@ -229,7 +229,11 @@ Errors are JSON `{ error, hint, ... }` with a stable `error` code. Cap errors
 carry the numbers: `daily_count`/`daily_bytes` add `limit`, `used` and
 `resetsAt`; `storage_full` adds `used` and `cap`; `rate_limited` adds
 `retryAfter` and a `Retry-After` header. `PUT /upload` returns the same code
-and hint as plain text.
+and hint as plain text. After 10 wrong admin passwords from one address within
+10 minutes, that address receives `429 admin_locked` (with `retryAfter`) for
+10 minutes; other addresses are unaffected. `forbidden_origin` (403) rejects a
+browser request from another site to a route that starts uploads, makes
+collections, runs OCR or manages uploads.
 
 ### Making room
 

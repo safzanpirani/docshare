@@ -17,7 +17,6 @@ import {
   isForbiddenCrossOrigin,
   nonNegative,
   sanitizeFilename,
-  timingSafeEqual,
 } from './http'
 import { generateId, isValidId } from './id'
 import {
@@ -33,6 +32,7 @@ import { runOcr } from './ocr'
 import { OWNER_TOKEN_HEADER, ownerTagFrom, ownsItem } from './owner'
 import { copyR2Object, presignPutUrl } from './presign'
 import {
+  checkAdminKey,
   checkAndChargeDaily,
   chargeDailyTag,
   checkDaily,
@@ -76,13 +76,33 @@ const APP_CSP = [
 
 // True when the request carries the owner's admin password, granting a bypass
 // of the per-IP daily upload cap. A blank/unset ADMIN_KEY means no bypass.
-// Compared in constant time so response timing can't be used to recover it.
-function isAdmin(c: { env: Bindings; req: { header: (n: string) => string | undefined } }): boolean {
-  const key = c.env.ADMIN_KEY
-  if (!key) return false
-  const supplied = c.req.header('x-admin-key')
-  if (!supplied) return false
-  return timingSafeEqual(supplied, key)
+// Passwords are compared in constant time and wrong attempts are counted per
+// address; after 10 wrong ones in 10 minutes that address gets 429 for 10
+// minutes (see checkAdminKey).
+type AdminState = { admin: boolean; locked?: number }
+
+async function adminStatus(c: Context<{ Bindings: Bindings }>): Promise<AdminState> {
+  const result = await checkAdminKey(
+    c.env.QUOTA,
+    clientIp(c.req.raw),
+    c.req.header('x-admin-key'),
+    c.env.ADMIN_KEY,
+  )
+  if (result.status === 'locked') return { admin: false, locked: result.retryAfter }
+  return { admin: result.status === 'ok' }
+}
+
+function adminLockedBody(retryAfter: number) {
+  return {
+    error: 'admin_locked',
+    retryAfter,
+    hint: `Too many wrong admin passwords from this address. Wait ${retryAfter} seconds and retry.`,
+  }
+}
+
+function adminLockedJson(c: Context<{ Bindings: Bindings }>, retryAfter: number) {
+  c.header('retry-after', String(retryAfter))
+  return c.json(adminLockedBody(retryAfter), 429)
 }
 
 const app = new Hono<{ Bindings: Bindings }>()
@@ -249,6 +269,13 @@ app.put('/upload/:filename', async (c) => {
     return c.text(`rate_limited\nhint: wait ${RATE_LIMIT_RETRY_SECONDS}s and retry\n`, 429)
   }
 
+  const adminCheck = await adminStatus(c)
+  if (adminCheck.locked !== undefined) {
+    c.header('retry-after', String(adminCheck.locked))
+    return c.text(errorText(adminLockedBody(adminCheck.locked)), 429)
+  }
+  const admin = adminCheck.admin
+
   const cfg = readConfig(c.env)
   const filenameRaw = c.req.param('filename') ?? 'file'
   let filename: string
@@ -264,7 +291,7 @@ app.put('/upload/:filename', async (c) => {
     return c.text(`too_large: simple upload route caps at ${SIMPLE_UPLOAD_MAX} bytes. Use POST /api/doc/presign for files up to ${cfg.maxDocBytes} bytes.\n`, 413)
   }
 
-  const charged = !isAdmin(c)
+  const charged = !admin
   const callerOwnerTag = await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER))
   const evicted = wantsMakeRoom(c)
     ? (await makeRoom(c.env, ip, callerOwnerTag, declared, charged, false)).deleted
@@ -281,7 +308,7 @@ app.put('/upload/:filename', async (c) => {
   if (buf.byteLength === 0) {
     return c.text('empty\n', 400)
   }
-  if (buf.byteLength > Math.min(SIMPLE_UPLOAD_MAX, isAdmin(c) ? cfg.maxAdminDocBytes : cfg.maxDocBytes)) {
+  if (buf.byteLength > Math.min(SIMPLE_UPLOAD_MAX, admin ? cfg.maxAdminDocBytes : cfg.maxDocBytes)) {
     return c.text('too_large\n', 413)
   }
   if (!(await withinStorageCap(c.env.QUOTA, buf.byteLength, cfg.maxTotalBytes))) {
@@ -352,9 +379,11 @@ app.post('/api/upload', async (c) => {
   const { success } = await c.env.UPLOAD_LIMITER.limit({ key: ip })
   if (!success) return rateLimitedJson(c)
 
+  const adminCheck = await adminStatus(c)
+  if (adminCheck.locked !== undefined) return adminLockedJson(c, adminCheck.locked)
   const cfg = readConfig(c.env)
   const max = cfg.maxUploadBytes
-  const admin = isAdmin(c)
+  const admin = adminCheck.admin
   const declared = Number(c.req.header('content-length') ?? '0')
   if (declared && declared > max && !admin) return c.json({ error: 'too_large', max }, 413)
 
@@ -493,6 +522,10 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
   const { success } = await c.env.DOC_LIMITER.limit({ key: ip })
   if (!success) return rateLimitedJson(c)
 
+  const adminCheck = await adminStatus(c)
+  if (adminCheck.locked !== undefined) return adminLockedJson(c, adminCheck.locked)
+  const admin = adminCheck.admin
+
   const cfg = readConfig(c.env)
 
   let body: { filename?: unknown; size?: unknown; contentType?: unknown; makeRoom?: unknown; force?: unknown }
@@ -509,10 +542,10 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
 
   // Explicit owner-only override; retain R2 single-PUT and global storage limits.
   const force = body.force === true
-  if (force && !isAdmin(c)) {
+  if (force && !admin) {
     return c.json({ error: 'admin_required', hint: '--force requires a valid admin key.' }, 403)
   }
-  const maxDoc = force ? 5_000_000_000 : isAdmin(c) ? cfg.maxAdminDocBytes : cfg.maxDocBytes
+  const maxDoc = force ? 5_000_000_000 : admin ? cfg.maxAdminDocBytes : cfg.maxDocBytes
   if (!Number.isSafeInteger(size) || size <= 0) {
     return c.json({ error: 'bad_size', hint: 'Send the exact file size in bytes as a positive number.' }, 400)
   }
@@ -520,7 +553,7 @@ async function beginUpload(c: Context<{ Bindings: Bindings }>, multipart: boolea
     return c.json({ error: 'too_large', max: maxDoc, hint: `Files over ${maxDoc} bytes are refused; split or compress the file.` }, 413)
   }
 
-  const charged = !isAdmin(c)
+  const charged = !admin
   const ownerTag = await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER))
   const evicted = wantsMakeRoom(c, body.makeRoom)
     ? (await makeRoom(c.env, ip, ownerTag, size, charged, false)).deleted
@@ -840,6 +873,11 @@ registerShareRoutes(app)
 // Usage for the requester (their daily quota) + the shared storage cap. Used
 // by the UI's usage bars. Read-only — never charges anything.
 app.get('/api/usage', async (c) => {
+  // Varies by the x-admin-key header, so it must never sit in a shared cache.
+  c.header('cache-control', 'no-store')
+  const adminCheck = await adminStatus(c)
+  if (adminCheck.locked !== undefined) return adminLockedJson(c, adminCheck.locked)
+  const admin = adminCheck.admin
   const ip = clientIp(c.req.raw)
   const cfg = readConfig(c.env)
   const [used, daily] = await Promise.all([
@@ -849,9 +887,6 @@ app.get('/api/usage', async (c) => {
   // `admin` lets the UI show whether the key it stored is actually accepted —
   // without it a wrong password still reads as "unlocked" client-side and the
   // user only finds out when an oversized upload is rejected.
-  const admin = isAdmin(c)
-  // Varies by the x-admin-key header, so it must never sit in a shared cache.
-  c.header('cache-control', 'no-store')
   return c.json({
     storage: { used, cap: cfg.maxTotalBytes },
     daily: {
@@ -992,7 +1027,9 @@ async function listOwned(
 }
 
 app.get('/api/mine', async (c) => {
-  const admin = isAdmin(c)
+  const adminCheck = await adminStatus(c)
+  if (adminCheck.locked !== undefined) return adminLockedJson(c, adminCheck.locked)
+  const admin = adminCheck.admin
   const callerOwnerTag = await ownerTagFrom(c.req.header(OWNER_TOKEN_HEADER))
   const owned = await listOwned(c.env, clientIp(c.req.raw), callerOwnerTag, admin)
   const items = owned
@@ -1088,7 +1125,9 @@ app.post('/api/make-room', async (c) => {
         'only uploads made with that token can be deleted to make room.',
     }, 400)
   }
-  const result = await makeRoom(c.env, clientIp(c.req.raw), callerOwnerTag, bytes, !isAdmin(c), dryRun)
+  const adminCheck = await adminStatus(c)
+  if (adminCheck.locked !== undefined) return adminLockedJson(c, adminCheck.locked)
+  const result = await makeRoom(c.env, clientIp(c.req.raw), callerOwnerTag, bytes, !adminCheck.admin, dryRun)
   c.header('cache-control', 'no-store')
   if (!result.fits) {
     return c.json({

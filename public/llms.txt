@@ -72,6 +72,11 @@ matter:
   retry later.
 - `rate_limited` (429) — burst limit. Wait `retryAfter` seconds (also sent as
   `Retry-After`) and retry.
+- `admin_locked` (429) — 10 wrong admin passwords from one address lock that
+  address for 10 minutes. Includes `retryAfter`.
+- `forbidden_origin` (403) — a browser page on another origin tried to start an
+  upload, make a collection, run OCR or manage uploads; non-browser clients
+  send no `Origin` and are unaffected.
 - `too_large` (413) — includes `max`.
 - `expired` / `deleted` (410) — the link worked before; `at` is when it ended.
   `not_found` (404) — no such file.

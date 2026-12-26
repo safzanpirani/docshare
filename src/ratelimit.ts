@@ -1,5 +1,74 @@
 // Per-IP daily document caps. All calls run in UploadLedger's serialized queue.
 import type { CounterStore } from './ledger'
+import { timingSafeEqual } from './http'
+
+const ADMIN_MAX_FAILURES = 10
+const ADMIN_WINDOW_MS = 10 * 60 * 1000
+const ADMIN_LOCK_MS = 10 * 60 * 1000
+const ADMIN_KEY_PREFIX = 'admin-fail:'
+
+type AdminAttempts = { failures: number[]; lockedUntil?: number }
+
+export type AdminKeyResult =
+  | { status: 'none' | 'ok' | 'wrong' }
+  | { status: 'locked'; retryAfter: number }
+
+function readAdminAttempts(raw: string | null): AdminAttempts {
+  if (!raw) return { failures: [] }
+  try {
+    const parsed = JSON.parse(raw) as Partial<AdminAttempts>
+    const failures = Array.isArray(parsed.failures)
+      ? parsed.failures.filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
+      : []
+    const lockedUntil = typeof parsed.lockedUntil === 'number' && Number.isFinite(parsed.lockedUntil)
+      ? parsed.lockedUntil
+      : undefined
+    return { failures, lockedUntil }
+  } catch {
+    return { failures: [] }
+  }
+}
+
+// Check an admin password attempt against per-address failure storage kept in
+// the same ledger as the daily quotas. Ten wrong passwords inside ten minutes
+// lock that address for ten minutes; other addresses are unaffected. A right
+// password on an unlocked address clears its failures. A wrong password is
+// otherwise indistinguishable from no password at all.
+export async function checkAdminKey(
+  kv: CounterStore,
+  ip: string,
+  supplied: string | undefined,
+  key: string | undefined,
+  now = Date.now(),
+): Promise<AdminKeyResult> {
+  if (!supplied) return { status: 'none' }
+  if (!key) return { status: 'wrong' }
+
+  const storeKey = `${ADMIN_KEY_PREFIX}${await hashIp(ip)}`
+  const rec = readAdminAttempts(await kv.get(storeKey))
+  if (rec.lockedUntil !== undefined && rec.lockedUntil > now) {
+    return { status: 'locked', retryAfter: Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000)) }
+  }
+  if (timingSafeEqual(supplied, key)) {
+    if (rec.failures.length > 0 || rec.lockedUntil !== undefined) {
+      await kv.put(storeKey, JSON.stringify({ failures: [] }), {
+        expirationTtl: ADMIN_WINDOW_MS / 1000,
+      })
+    }
+    return { status: 'ok' }
+  }
+
+  const cutoff = now - ADMIN_WINDOW_MS
+  const failures = [...rec.failures, now].filter((t) => t > cutoff && t <= now)
+  if (failures.length >= ADMIN_MAX_FAILURES) {
+    await kv.put(storeKey, JSON.stringify({ failures, lockedUntil: now + ADMIN_LOCK_MS }), {
+      expirationTtl: (ADMIN_WINDOW_MS + ADMIN_LOCK_MS) / 1000,
+    })
+    return { status: 'wrong' }
+  }
+  await kv.put(storeKey, JSON.stringify({ failures }), { expirationTtl: ADMIN_WINDOW_MS / 1000 })
+  return { status: 'wrong' }
+}
 
 type DailyQuota = { count: number; bytes: number }
 

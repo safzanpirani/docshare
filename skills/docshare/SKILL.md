@@ -144,7 +144,9 @@ limit is 50 MB:
   5 GB (R2 single-PUT ceiling) and skips the daily cap. The script sends it in
   a header file, never in argv. Global storage cap (9 GB) and 24 h TTL still
   apply. Pass `--force` only against instances whose `MAX_ADMIN_DOC_BYTES` is
-  configured lower than 5 GB.
+  configured lower than 5 GB. Ten wrong admin keys from one address lock that
+  address for 10 minutes (429 `admin_locked`); the right key still works from
+  another address.
 
 ## Raw API (no script)
 

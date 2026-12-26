@@ -379,3 +379,54 @@ describe('cross-origin browser requests', () => {
     expect(ocr.status).toBe(503) // origin passed; OCR is unconfigured in this env
   })
 })
+
+describe('admin password lockout', () => {
+  async function adminGet(path: string, key: string | undefined, ip = IP) {
+    const headers = new Headers({ 'cf-connecting-ip': ip })
+    if (key !== undefined) headers.set('x-admin-key', key)
+    const req = new Request(`https://docs.example${path}`, { headers })
+    return worker.fetch(req, env as never, {} as ExecutionContext)
+  }
+
+  it('answers a wrong password exactly as if none was sent', async () => {
+    const none = await adminGet('/api/mine', undefined)
+    const wrong = await adminGet('/api/mine', 'wrong-password')
+    expect(wrong.status).toBe(none.status)
+    expect(await wrong.text()).toBe(await none.text())
+    const usageNone = await adminGet('/api/usage', undefined)
+    const usageWrong = await adminGet('/api/usage', 'another-wrong')
+    expect(usageWrong.status).toBe(usageNone.status)
+    expect(await usageWrong.json()).toEqual(await usageNone.json())
+  })
+
+  it('locks one address for 10 minutes after 10 wrong passwords, leaving others alone', async () => {
+    for (let i = 0; i < 10; i++) {
+      const res = await adminGet('/api/usage', `wrong-${i}`)
+      expect(res.status).toBe(200)
+      expect((await res.json() as { admin: boolean }).admin).toBe(false)
+    }
+    expect((await adminGet('/api/usage', 'wrong-11')).status).toBe(429)
+    expect((await adminGet('/api/mine', 'wrong-12')).status).toBe(429)
+
+    // A right password from another address is never slowed down.
+    const other = await adminGet('/api/usage', env.ADMIN_KEY, OTHER_IP)
+    expect(other.status).toBe(200)
+    expect((await other.json() as { admin: boolean }).admin).toBe(true)
+
+    // The locked address answers 429 for its 10 minutes, then recovers.
+    expect((await adminGet('/api/usage', env.ADMIN_KEY)).status).toBe(429)
+    vi.setSystemTime(clock + 10 * 60_000)
+    const back = await adminGet('/api/usage', env.ADMIN_KEY)
+    expect(back.status).toBe(200)
+    expect((await back.json() as { admin: boolean }).admin).toBe(true)
+  })
+
+  it('does not lock on old failures outside the 10-minute window', async () => {
+    for (let i = 0; i < 9; i++) expect((await adminGet('/api/usage', `wrong-${i}`)).status).toBe(200)
+    vi.setSystemTime(clock + 10 * 60_000)
+    for (let i = 0; i < 9; i++) expect((await adminGet('/api/usage', `later-${i}`)).status).toBe(200)
+    const res = await adminGet('/api/usage', env.ADMIN_KEY)
+    expect(res.status).toBe(200)
+    expect((await res.json() as { admin: boolean }).admin).toBe(true)
+  })
+})
