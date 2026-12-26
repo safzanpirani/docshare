@@ -138,8 +138,10 @@ limit is 50 MB:
 ## Other deployments and the admin key
 
 - `DOCSHARE_ENDPOINT=https://your.example docshare file` targets another
-  docshare deployment.
-- `DOCSHARE_ADMIN_KEY` (instance owner only; auto-loaded from
+  docshare deployment. It never gets the token and admin key saved for
+  docs.safzan.dev, but a token of its own (`owner-token.<host>`), and an admin
+  key only when you give one with the command.
+- `DOCSHARE_ADMIN_KEY` (instance owner only; for docs.safzan.dev auto-loaded from
   `~/.config/docshare/admin-key` if present) raises the per-file cap to
   5 GB (R2 single-PUT ceiling) and skips the daily cap. The script sends it in
   a header file, never in argv. Global storage cap (9 GB) and 24 h TTL still

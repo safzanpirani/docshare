@@ -527,6 +527,63 @@ test('CLI does not continue the upload of another owner', async (t) => {
   }
 })
 
+for (const [tool, options] of TOOLS) test(`${tool} sends the saved token and admin key only to the server they are for`, options, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  // Nothing here reaches a network: what would be sent goes to a file.
+  await mkdir(join(dir, 'bin'))
+  await writeFile(join(dir, 'bin', 'curl'), `#!/bin/bash
+while [ $# -gt 0 ]; do [ "$1" != -K ] || headers=$2; shift; done
+sed -n 's/^header = "x-[a-z-]*: \\(.*\\)"$/\\1/p' "$headers" | tr '\\n' ' ' >"$HOME/sent"
+printf '{"items":[]}\\n200'
+`, { mode: 0o755 })
+  const [shell, ...args] = tool === 'upload.sh' ? [...command(tool), 'ls'] : ['pwsh', '-NoProfile', '-Command', `
+    function Invoke-WebRequest { param($Method, $Uri, $Headers, [switch]$UseBasicParsing)
+      [System.IO.File]::WriteAllText("$HOME/sent", "$($Headers['x-owner-token']) $($Headers['x-admin-key'])")
+      [pscustomobject]@{ StatusCode = 200; Content = '{"items":[]}' }
+    }
+    & ./skills/docshare/upload.ps1 ls`]
+  const sent = async (endpoint, env = {}) => {
+    await promisify(execFile)(shell, args, { env: { PATH: `${dir}/bin:${process.env.PATH}`, HOME: dir, ...endpoint && { DOCSHARE_ENDPOINT: endpoint }, ...env }, timeout: 60000 })
+    return (await readFile(join(dir, 'sent'), 'utf8')).trim().split(' ')
+  }
+  const config = join(dir, '.config', 'docshare')
+  const saved = (name) => readFile(join(config, name), 'utf8')
+  await mkdir(config, { recursive: true })
+  await writeFile(join(config, 'owner-token'), 'the-saved-owner-token')
+  await writeFile(join(config, 'admin-key'), 'the-saved-admin-key')
+  for (const endpoint of [undefined, 'https://docs.safzan.dev/']) assert.deepEqual(await sent(endpoint), ['the-saved-owner-token', 'the-saved-admin-key'])
+
+  for (const [endpoint, host] of [
+    ['https://your.example', 'your.example'], ['https://docs.safzan.dev@Your.example:8443/x/', 'your.example_8443'], ['http://docs.safzan.dev', 'docs.safzan.dev'],
+  ]) {
+    const first = await sent(endpoint)
+    assert.match(first.join(' '), /^[A-Za-z0-9_-]{32}$/)
+    assert.deepEqual([await sent(endpoint), await saved(`owner-token.${host}`)], [first, first[0]])
+  }
+  assert.equal(await saved('owner-token'), 'the-saved-owner-token')
+  assert.deepEqual((await readdir(config)).sort(), ['admin-key', 'owner-token', 'owner-token.docs.safzan.dev', 'owner-token.your.example', 'owner-token.your.example_8443'])
+
+  const given = { DOCSHARE_OWNER_TOKEN: 'a-token-given-for-it', DOCSHARE_ADMIN_KEY: 'a-key-given-for-it' }
+  assert.deepEqual(await sent('https://your.example', given), Object.values(given))
+  if (tool !== 'upload.sh') return
+  assert.deepEqual(await sent('https://your.example', { DOCSHARE_TOKEN_FILE: join(config, 'owner-token'), DOCSHARE_ADMIN_KEY_FILE: join(config, 'admin-key') }), ['the-saved-owner-token', 'the-saved-admin-key'])
+})
+
+test('CLI continues an upload to another server with the token it made for it', async (t) => {
+  let broken = true
+  const { file, url, seen, start, env } = await setup(t, ({ url, send }) => {
+    if (!broken || url !== '/api/doc/finalize') return false
+    send({ error: 'interrupted' }, 500)
+    return true
+  })
+  delete env.DOCSHARE_OWNER_TOKEN
+  await assert.rejects(start(file), { code: 2 })
+  broken = false
+  assert.equal((await start(file)).stdout, `${url}/d/example1/a.txt\n`)
+  assert.deepEqual([seen.begun, seen.sent], [1, 1])
+})
+
 test('CLI finds an upload that the version before had finished without an answer', async (t) => {
   let mine
   const { dir, file, url, seen, start } = await setup(t, ({ url, send }) => {

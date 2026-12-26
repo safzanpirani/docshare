@@ -21,8 +21,9 @@
 # Windows PowerShell 5.1 and PowerShell 7+ (pwsh) on any OS.
 #
 # Env: DOCSHARE_ENDPOINT (default https://docs.safzan.dev),
-#      DOCSHARE_OWNER_TOKEN (default: ~/.config/docshare/owner-token, created
-#      on first use), DOCSHARE_ADMIN_KEY.
+#      DOCSHARE_OWNER_TOKEN (default: ~/.config/docshare/owner-token, or
+#      owner-token.<host> for another server, created on first use),
+#      DOCSHARE_ADMIN_KEY.
 #
 # If you hit "running scripts is disabled on this system", invoke with:
 #   powershell -ExecutionPolicy Bypass -File upload.ps1 <file>
@@ -56,12 +57,22 @@ $endpoint = if ($env:DOCSHARE_ENDPOINT) { $env:DOCSHARE_ENDPOINT.TrimEnd('/') } 
 
 # ---------------------------------------------------------------- identity
 
+# The saved owner token and admin key belong to docs.safzan.dev: whoever runs
+# another server could use what it is sent there. So that one gets a token of
+# its own, by host, and only an admin key given in the environment.
+$configDir = Join-Path (Join-Path $HOME '.config') 'docshare'
+$isDefault = $endpoint -ceq 'https://docs.safzan.dev'
+
 # The owner token proves which uploads are yours (for ls/rm/make-room). The
 # server stores only its hash. Same file as upload.sh, so both share one
 # identity on a machine that has both.
 function Get-OwnerToken {
   if ($env:DOCSHARE_OWNER_TOKEN) { return $env:DOCSHARE_OWNER_TOKEN }
-  $file = Join-Path (Join-Path (Join-Path $HOME '.config') 'docshare') 'owner-token'
+  $file = Join-Path $configDir 'owner-token'
+  if (-not $isDefault) {
+    $server = (($endpoint -replace '^.*?://', '') -replace '/.*$', '') -replace '^.*@', ''
+    $file += '.' + ($server.ToLowerInvariant() -replace '[^a-z0-9.-]', '_')
+  }
   if (-not (Test-Path -LiteralPath $file) -or -not (Get-Content -LiteralPath $file -Raw)) {
     New-Item -ItemType Directory -Force -Path (Split-Path $file) | Out-Null
     $chars = [char[]]'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'
@@ -75,7 +86,8 @@ function Get-OwnerToken {
 
 function Get-AdminKey {
   if ($env:DOCSHARE_ADMIN_KEY) { return $env:DOCSHARE_ADMIN_KEY }
-  $file = Join-Path (Join-Path (Join-Path $HOME '.config') 'docshare') 'admin-key'
+  if (-not $isDefault) { return $null }
+  $file = Join-Path $configDir 'admin-key'
   if (Test-Path -LiteralPath $file) {
     $v = (Get-Content -LiteralPath $file -Raw).Trim()
     if ($v) { return $v }

@@ -20,8 +20,18 @@ set -euo pipefail
 
 ENDPOINT="${DOCSHARE_ENDPOINT:-https://docs.safzan.dev}"
 ENDPOINT="${ENDPOINT%/}"
-TOKEN_FILE="${DOCSHARE_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/docshare/owner-token}"
-ADMIN_KEY_FILE="${DOCSHARE_ADMIN_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/docshare/admin-key}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/docshare"
+TOKEN_FILE="$CONFIG_DIR/owner-token"
+ADMIN_KEY_FILE="${DOCSHARE_ADMIN_KEY_FILE:-}"
+if [ "$ENDPOINT" = https://docs.safzan.dev ]; then
+  ADMIN_KEY_FILE="${ADMIN_KEY_FILE:-$CONFIG_DIR/admin-key}"
+else
+  # The saved files belong to docs.safzan.dev: whoever runs another server could
+  # use what it is sent there. So that one gets a token of its own, by host.
+  host=${ENDPOINT#*://}; host=${host%%/*}
+  TOKEN_FILE="$TOKEN_FILE.$(printf '%s' "${host##*@}" | tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9.-' _)"
+fi
+TOKEN_FILE="${DOCSHARE_TOKEN_FILE:-$TOKEN_FILE}"
 
 # Exit codes callers can branch on.
 EX_SERVER=2   # network failure or unexpected server response
@@ -63,10 +73,11 @@ upload options:
 environment:
   DOCSHARE_ENDPOINT     server (default https://docs.safzan.dev)
   DOCSHARE_OWNER_TOKEN  owner token; default is read from, or created in,
-                        ~/.config/docshare/owner-token
+                        ~/.config/docshare/owner-token (for another server:
+                        owner-token.<host>)
   DOCSHARE_ADMIN_KEY    admin key for the instance owner (up to 5 GB, no
-                        daily cap; default read from ~/.config/docshare/admin-key
-                        if present)
+                        daily cap); for docs.safzan.dev the default is read
+                        from ~/.config/docshare/admin-key if present
 
 An upload that breaks off continues when you run the same command again, as
 long as the file, the folder or the piped input is still the same.
