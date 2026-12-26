@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
+import { inflateRawSync } from 'node:zlib'
 
 test('CLI resumes only unchanged files, prints the finalized expiry, and falls back to presign', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'docshare-cli-'))
@@ -66,12 +67,13 @@ async function setup(t, answer, tool = 'upload.sh') {
   await writeFile(file, 'hello')
   const seen = { begun: 0, sent: 0 }
   const server = createServer(async (req, res) => {
-    let body = ''
-    for await (const chunk of req) body += chunk
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const bytes = Buffer.concat(chunks), body = bytes.toString()
     const send = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
     if (req.url === '/api/doc/multipart') seen.begun++
     if (req.url.startsWith('/api/doc/part/')) seen.sent++
-    if (await answer({ url: req.url, body, send, seen })) return
+    if (await answer({ url: req.url, body, bytes, send, seen })) return
     if (req.url === '/api/doc/multipart') {
       const id = `example${seen.begun}`
       const { size, filename } = JSON.parse(body)
@@ -498,6 +500,76 @@ test('CLI continues a folder and piped input as long as the bytes are the same',
     assert.doesNotMatch((await runChanged()).stderr, /Continuing/)
     assert.equal(seen.begun, begun + 3)
   }
+})
+
+// The names and contents in a zip; a link shows as { link: target }.
+function unzip(zip) {
+  const files = {}
+  let at = zip.readUInt32LE(zip.length - 6)
+  while (zip.readUInt32LE(at) === 0x02014b50) {
+    const end = at + 46 + zip.readUInt16LE(at + 28), local = zip.readUInt32LE(at + 42)
+    const name = zip.toString('utf8', at + 46, end)
+    const from = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28)
+    const packed = zip.subarray(from, from + zip.readUInt32LE(at + 20))
+    const text = (zip.readUInt16LE(at + 10) ? inflateRawSync(packed) : packed).toString()
+    if (!name.endsWith('/')) files[name] = zip.readUInt32LE(at + 38) >>> 28 === 0o12 ? { link: text } : text
+    at = end + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32)
+  }
+  return files
+}
+
+for (const [archiver, tool, options] of [
+  ['bsdtar', 'upload.sh', { skip: !!spawnSync('bsdtar', ['--version']).error && 'no bsdtar here' }],
+  ['zip', 'upload.sh', { skip: !!spawnSync('zip', ['-v']).error && 'no zip here' }],
+  ['ZipArchive', ...TOOLS[1]],
+]) test(`${tool} puts what links lead to into the zip of a folder (${archiver})`, options, async (t) => {
+  let zip
+  const { dir, start, env } = await setup(t, ({ url: path, bytes, send }) => {
+    if (path === '/api/doc/presign') return send({ id: 'example1', putUrl: `${env.DOCSHARE_ENDPOINT}/storage`, downloadUrl: '/d/example1/share.zip', expiresAt: 1000 }) ?? true
+    if (path.startsWith('/api/doc/part/') || path === '/storage') zip = bytes
+    if (path !== '/storage') return false
+    send({})
+    return true
+  }, tool)
+  if (archiver === 'zip') {
+    env.BASH_ENV = join(dir, 'no-bsdtar')
+    await writeFile(env.BASH_ENV, 'command() { [ "$*" != "-v bsdtar" ] && builtin command "$@"; }\n')
+  }
+  const share = join(dir, 'share'), logs = join(dir, 'outside', 'logs')
+  await mkdir(join(share, 'sub'), { recursive: true })
+  await mkdir(logs, { recursive: true })
+  await writeFile(join(logs, '..', 'real.log'), 'real')
+  await symlink('../outside/real.log', join(share, 'linked.log'))
+  const contents = async () => { zip = undefined; await start(share); return unzip(zip) }
+  assert.deepEqual(await contents(), { 'share/linked.log': 'real' })
+
+  await writeFile(join(share, 'README'), 'r')
+  await writeFile(join(logs, 'old.txt'), 'old')
+  await symlink('README', join(share, 'again'))
+  await symlink(logs, join(share, 'sub', 'logs')) // a whole folder, with a link in it
+  await symlink('../real.log', join(logs, 'latest'))
+  await symlink('sub/logs', join(share, 'twice'))
+  await symlink('nowhere', join(share, '.DS_Store')) // never goes along
+  assert.deepEqual(await contents(), {
+    'share/README': 'r', 'share/again': 'r', 'share/linked.log': 'real',
+    'share/sub/logs/old.txt': 'old', 'share/sub/logs/latest': 'real', 'share/twice/old.txt': 'old', 'share/twice/latest': 'real',
+  })
+
+  zip = undefined
+  const refused = async (place, target, code, says) => {
+    await symlink(target, place)
+    await assert.rejects(start(share), (e) => {
+      assert.deepEqual([e.code, e.stdout, zip], [code, '', undefined])
+      assert.ok(e.stderr.includes(says) && e.stderr.includes(`${place.slice(dir.length)} -> ${target}`), e.stderr)
+      return true
+    })
+    await rm(place)
+  }
+  await refused(join(share, 'gone'), '../nowhere', 66, 'broken link')
+  await refused(join(logs, 'gone'), 'gone', 66, 'broken link') // to itself, in a linked folder
+  await refused(join(share, 'sub', 'up'), '..', 65, 'leads back')
+  await refused(join(share, 'sub', 'all'), dir, 65, 'leads back')
+  await refused(join(logs, 'back'), share, 65, 'leads back') // over two links
 })
 
 test('CLI does not continue the upload of another owner', async (t) => {

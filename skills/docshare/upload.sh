@@ -773,6 +773,26 @@ print_collection() {
   say "In a browser this link shows all ${#UPLOADED[@]} files; programs get a JSON list. $(until_clock "$(json_field "$BODY" expiresAt)")"
 }
 
+# The zip gets the contents of a link, not the link: its target may lie outside
+# the folder. So stop at a link without a target, and at one that leads to a
+# folder it is itself in, whose zip would have no end. Archivers differ on both.
+FOLLOWED=$'\n' # folders that links led to, each looked through once
+check_links() { # check_links <name> <folder, no link in its path> [folder of a link followed to get here]...
+  local name=$1 folder=$2 link target around
+  shift 2
+  while IFS= read -r -d '' link; do
+    [ -e "$link" ] || die "$name: broken link: $link -> $(readlink "$link"). Remove it or bring back its target, then run the command again" "$EX_NOINPUT"
+    [ -d "$link" ] || continue
+    target=$(cd "$link" && pwd -P) || die "$name: cannot read directory: $link" "$EX_NOINPUT"
+    for around in "${link%/*}" "$@"; do
+      case "$around/" in "${target%/}/"*) die "$name: this link leads back into its own folder: $link -> $(readlink "$link"). Remove it, then run the command again" 65 ;; esac
+    done
+    case "$FOLLOWED" in *$'\n'"$target"$'\n'*) continue ;; esac
+    FOLLOWED+=$target$'\n'
+    check_links "$name" "$target" "${link%/*}" "$@"
+  done < <(find "$folder" -type l ! -name .DS_Store ! -name Thumbs.db ! -name desktop.ini -print0)
+}
+
 # zip_dir <dir> — zip a directory into $TMPZIP and print the zip's path. The
 # archive keeps the folder as its top level, so it unpacks into <dir>/.
 # Callers run it in $(...), so the caller creates $TMPZIP for cleanup to see.
@@ -782,16 +802,17 @@ zip_dir() {
   [ "$dir" != / ] || die "refusing to zip the root directory" "$EX_USAGE"
   parent=$(dirname "$dir")
   base=$(basename "$dir")
-  [ -n "$(find "$dir" -type f ! -name .DS_Store -print -quit)" ] || die "$1: folder is empty" 65
+  check_links "$1" "$dir"
+  [ -n "$(find -L "$dir" -type f ! -name .DS_Store -print -quit)" ] || die "$1: folder is empty" 65
   out=$(mktemp -d "$TMPZIP/z.XXXXXX")/$base.zip
   say "Zipping $base/"
   # bsdtar notes when each file was last read, and its own first read changes
   # that. Read them before, or the next run's zip is another file and starts over.
-  find "$dir" -type f -exec head -c 1 {} + >/dev/null 2>&1 || true
+  find -L "$dir" -type f -exec head -c 1 {} + >/dev/null 2>&1 || true
   # bsdtar first: macOS's zip leaves the UTF-8 flag off non-ASCII names, so
   # Windows and Python unpack them garbled.
   if command -v bsdtar >/dev/null; then
-    (cd "$parent" && bsdtar -a -cf "$out" --exclude .DS_Store --exclude Thumbs.db --exclude desktop.ini "$base") \
+    (cd "$parent" && bsdtar -a -L -cf "$out" --exclude .DS_Store --exclude Thumbs.db --exclude desktop.ini "$base") \
       || die "$1: bsdtar failed" 1
   elif command -v zip >/dev/null; then
     (cd "$parent" && zip -qr -X "$out" "$base" -x '*/.DS_Store' '*/Thumbs.db' '*/desktop.ini') \
