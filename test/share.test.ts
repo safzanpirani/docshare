@@ -63,6 +63,22 @@ describe('who gets the page and who gets the file', () => {
     }
   })
 
+  it('sends bytes the reader already has only once, and nothing once the file is deleted', async () => {
+    const { url, id } = await put('clip.mp4', '0123456789')
+    const etag = (await call(url, { headers: CURL })).headers.get('etag')!
+    for (const range of ['', 'bytes=0-', 'bytes=2-4']) {
+      const again = await call(url, { headers: { ...CURL, ...(range && { range }), 'if-none-match': `"old", W/${etag}` } })
+      expect([again.status, again.headers.get('etag'), await again.text()]).toEqual([304, etag, ''])
+      expect(again.headers.get('cache-control')).toBe('private, no-cache')
+      expect(again.headers.get('vary')).not.toMatch(/range/i)
+    }
+    const other = await call(url, { headers: { ...CURL, 'if-none-match': '"old"' } })
+    expect([other.status, await other.text()]).toEqual([200, '0123456789'])
+    expect(isPage(await call(url, { headers: { ...TAB, 'if-none-match': etag } }))).toBe(true)
+    await bucket().delete(`meta/${id}.json`)
+    expect((await call(url, { headers: { ...CURL, 'if-none-match': etag } })).status).toBe(410)
+  })
+
   it('serves ranges of any file, with 206, 416 and the real size', async () => {
     const { url } = await put('data.zip', '0123456789')
     const part = await call(url, { headers: { ...CURL, range: 'bytes=2-4' } })

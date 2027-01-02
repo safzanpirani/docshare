@@ -169,6 +169,14 @@ export function returnedRangeBounds(
   return { start: 0, length: Math.min(range.length ?? total, total) }
 }
 
+// Whether an If-None-Match header names `etag`. Cloudflare marks an etag as weak
+// (`W/`) when it compresses the body on the way; the bytes are the same ones.
+export function matchesEtag(known: string | null, etag: string): boolean {
+  if (!known) return false
+  const strong = (tag: string) => tag.trim().replace(/^W\//, '')
+  return known.trim() === '*' || known.split(',').some((tag) => strong(tag) === strong(etag))
+}
+
 export function nonNegative(value: unknown): number {
   const n = Number(value)
   return Number.isFinite(n) && n > 0 ? n : 0

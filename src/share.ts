@@ -8,6 +8,7 @@ import {
   DEFAULT_DOC_CONTENT_TYPE,
   asciiFilename,
   contentTypeForDownload,
+  matchesEtag,
   nonNegative,
   normalizeContentType,
   parseSingleRange,
@@ -19,7 +20,7 @@ import {
 import { isValidId } from './id'
 import { contentTypeFor, parseImageKey } from './image'
 import { isTextKind, kindOf } from './kind'
-import { PAGE_VARY, wantsHtml, wantsPage } from './negotiate'
+import { FILE_VARY, PAGE_VARY, wantsHtml, wantsPage } from './negotiate'
 import {
   EMBED_BYTES, PREVIEW_PRELUDE, collectionPage, filePage, gonePage, goneText, pageCsp, previewCsp, rawCsp,
   type CollectionItem, type Gone, type SharedFile, type Site,
@@ -101,6 +102,7 @@ async function serveDoc(c: C) {
   if (!isValidId(id)) return goneResponse(c, id, { why: 'bad_id' })
 
   const headers = c.req.raw.headers
+  const known = headers.get('if-none-match')
   const raw = c.req.query('raw') != null
   const dl = c.req.query('dl') != null
   const preview = !raw && !dl && c.req.query('preview') != null
@@ -196,17 +198,18 @@ async function serveDoc(c: C) {
   return bytesResponse(origin, got, {
     contentType,
     ranged: !!range,
+    known,
     size: nonNegative(meta.size),
     disposition: `${inline ? 'inline' : 'attachment'}; filename="${asciiFilename(filename)}"; filename*=UTF-8''${rfc5987Value(filename)}`,
     // Only the bare link has two answers; ?raw=1 and ?dl=1 are always the file.
-    vary: bytesOnly ? undefined : PAGE_VARY,
+    vary: bytesOnly ? undefined : FILE_VARY,
   })
 }
 
 function bytesResponse(
   origin: string,
   got: Fetched,
-  o: { contentType: string; ranged: boolean; size: number; disposition?: string; vary?: string },
+  o: { contentType: string; ranged: boolean; known: string | null; size: number; disposition?: string; vary?: string },
 ): Response {
   const headers = new Headers({
     'content-type': o.contentType,
@@ -224,6 +227,13 @@ function bytesResponse(
   }
   const obj = got.obj!
   if (obj.httpEtag) headers.set('etag', obj.httpEtag)
+  // A reader that has these bytes keeps them, also when it asks for a range: without this a video
+  // opened twice came over its line twice.
+  if (obj.httpEtag && matchesEtag(o.known, obj.httpEtag)) {
+    obj.body?.cancel().catch(() => undefined)
+    headers.delete('content-type')
+    return new Response(null, { status: 304, headers })
+  }
   if (o.ranged && obj.range) {
     const total = obj.size
     const { start, length } = returnedRangeBounds(obj.range, total)
@@ -268,9 +278,10 @@ async function serveImage(c: C) {
   return bytesResponse(c.env.PUBLIC_ORIGIN, got, {
     contentType,
     ranged: !!range,
+    known: c.req.raw.headers.get('if-none-match'),
     size: 0,
     disposition: c.req.query('dl') != null ? `attachment; filename="${filename}"` : undefined,
-    vary: bytesOnly ? undefined : PAGE_VARY,
+    vary: bytesOnly ? undefined : FILE_VARY,
   })
 }
 
@@ -281,7 +292,9 @@ async function servePoster(c: C) {
   if (!meta?.finalized || !meta.poster || nonNegative(meta.expiresAt) <= Date.now()) return c.notFound()
   const obj = await c.env.BUCKET.get(`poster/${id}.jpg`)
   if (!obj) return c.notFound()
-  return bytesResponse(c.env.PUBLIC_ORIGIN, { obj }, { contentType: 'image/jpeg', ranged: false, size: obj.size })
+  return bytesResponse(c.env.PUBLIC_ORIGIN, { obj }, {
+    contentType: 'image/jpeg', ranged: false, known: c.req.raw.headers.get('if-none-match'), size: obj.size,
+  })
 }
 
 // One link for several uploads. The manifest names them; each file keeps its

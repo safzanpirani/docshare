@@ -14,6 +14,10 @@ const EMBEDS_BYTES: ReadonlySet<Kind> = new Set(['video', 'audio', 'image'])
 
 // Both answers are private: shared caches need not honor arbitrary Vary keys.
 export const PAGE_VARY = 'Accept, Sec-Fetch-Dest, User-Agent, Range'
+// The bytes leave Range out: Chrome changes that header when it checks a video it has, takes the
+// answer for another one and loads the whole file again. A tab with a cached file still gets the
+// page, because the answer to it is never 304.
+export const FILE_VARY = 'Accept, Sec-Fetch-Dest, User-Agent'
 
 export function wantsPage(headers: Headers, kind: Kind): boolean {
   // Media elements and resumed downloads ask for ranges; a page never does.
