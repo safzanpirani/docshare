@@ -7,6 +7,7 @@ type Stored = {
   contentType?: string
   customMetadata?: Record<string, string>
   uploaded: Date
+  etag: string
 }
 
 function objectFor(key: string, s: Stored) {
@@ -15,7 +16,7 @@ function objectFor(key: string, s: Stored) {
     size: s.bytes.byteLength,
     uploaded: s.uploaded,
     customMetadata: s.customMetadata,
-    httpEtag: `"${key}"`,
+    httpEtag: `"${s.etag}"`,
     writeHttpMetadata(headers: Headers) {
       if (s.contentType) headers.set('content-type', s.contentType)
     },
@@ -36,6 +37,7 @@ export class MemoryR2 {
       contentType: opts?.httpMetadata?.contentType,
       customMetadata: opts?.customMetadata,
       uploaded: new Date(),
+      etag: bytes.reduce((h, b) => (h * 31 + b) >>> 0, 7).toString(16), // R2's follows the bytes too
     })
   }
 

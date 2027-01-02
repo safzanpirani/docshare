@@ -79,6 +79,21 @@ describe('who gets the page and who gets the file', () => {
     expect((await call(url, { headers: { ...CURL, 'if-none-match': etag } })).status).toBe(410)
   })
 
+  it('never answers 304 for a replaced or an expired file', async () => {
+    const { url, id } = await put('notes.zip', 'first')
+    const known = { ...CURL, 'if-none-match': (await call(url, { headers: CURL })).headers.get('etag')! }
+    await bucket().put(`doc/${id}`, 'other') // no route does this: every upload gets its own link
+    const replaced = await call(url, { headers: known })
+    expect([replaced.status, await replaced.text()]).toEqual([200, 'other'])
+
+    known['if-none-match'] = replaced.headers.get('etag')!
+    expect((await call(url, { headers: known })).status).toBe(304)
+    vi.setSystemTime(Date.now() + 25 * HOUR)
+    const expired = await call(url, { headers: known })
+    expect([expired.status, expired.headers.get('cache-control')]).toEqual([410, 'no-store'])
+    expect(await expired.text()).toMatch(/^expired/)
+  })
+
   it('serves ranges of any file, with 206, 416 and the real size', async () => {
     const { url } = await put('data.zip', '0123456789')
     const part = await call(url, { headers: { ...CURL, range: 'bytes=2-4' } })
